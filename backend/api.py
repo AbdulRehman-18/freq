@@ -27,6 +27,8 @@ from .server_security import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+TIMEZONE_CATALOG = json.loads((PROJECT_ROOT / "shared" / "timezones.json").read_text(encoding="utf-8"))
+TIMEZONE_NAMES = frozenset(TIMEZONE_CATALOG["zones"])
 root = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / ".data")))
 root.mkdir(parents=True, exist_ok=True, mode=0o700)
 hosted = hosted_config(os.environ)
@@ -492,26 +494,44 @@ class Settings(BaseModel):
     request_id: UUID | None = None
 
 
+def normalize_station_timezone(value: str):
+    raw = value.strip()
+    canonical = TIMEZONE_CATALOG["aliases"].get(raw, raw)
+    if canonical not in TIMEZONE_NAMES:
+        raise HTTPException(422, "Choose a valid IANA time zone (for example UTC).")
+    try:
+        ZoneInfo(canonical)
+        return canonical
+    except (ZoneInfoNotFoundError, ValueError):
+        # Older system tzdb versions can know the legacy link but not its
+        # newer spelling. Preserve that proven valid link rather than
+        # substituting UTC or changing the station's intended schedule.
+        if raw != canonical:
+            try:
+                ZoneInfo(raw)
+                return raw
+            except (ZoneInfoNotFoundError, ValueError):
+                pass
+        raise HTTPException(422, "This time zone is unavailable on the server. Choose another time zone.") from None
+
+
 @app.post("/stations")
 @app.post("/stations/{sid}/settings")
 def settings(data: Settings, sid: str = "", u=User):
-    try:
-        ZoneInfo(data.zone)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise HTTPException(422, "Unknown time zone")
+    zone = normalize_station_timezone(data.zone)
     check(data.lang in langs, "Invalid language", 422)
     f = f"{data.freq:.1f}"
     name = visible_name(data.name, "Enter a valid station name")
     with transaction() as q:
         if not sid:
-            return station(q, u, name, f, data.zone, data.alarm, data.lang, data.request_id)
+            return station(q, u, name, f, zone, data.alarm, data.lang, data.request_id)
         lock_station(q, sid)
         member(q, sid, u, True)
         q(
             "update stations set name=:n,freq=:f,zone=:z,alarm=:a,lang=:l where id=:s",
             n=name,
             f=f,
-            z=data.zone,
+            z=zone,
             a=data.alarm,
             l=data.lang,
             s=sid,

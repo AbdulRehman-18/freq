@@ -485,6 +485,26 @@ def test_station_creation_idempotency_and_valid_names():
     assert owner.get("/state").json()["name"]=="Fictional Host"
 
 
+def test_station_timezone_canonical_alias_invalid_and_local_schedule():
+    from datetime import datetime, timezone
+    c=account()
+    initial=len(c.get("/state").json()["stations"])
+    payload=dict(name="Timezone fixture",freq=98.9,zone="Etc/Unknown",alarm="20:00",lang="en-IN")
+    invalid=c.post("/stations",json=payload)
+    assert invalid.status_code==422 and "time zone" in invalid.json()["detail"].lower()
+    assert len(c.get("/state").json()["stations"])==initial
+    sid=c.post("/stations",json={**payload,"zone":"Asia/Calcutta"}).json()
+    row=next(s for s in c.get("/state").json()["stations"] if s["id"]==sid)
+    assert row["zone"]=="Asia/Kolkata"
+    before=api.due_broadcast(row,now=datetime(2027,1,1,14,29,tzinfo=timezone.utc))
+    after=api.due_broadcast(row,now=datetime(2027,1,1,14,30,tzinfo=timezone.utc))
+    assert before[0]=="2026-12-31" and after==("2027-01-01",datetime(2027,1,1,14,30,tzinfo=timezone.utc).timestamp())
+    assert c.post(f"/stations/{sid}/settings",json={**payload,"zone":"Etc/Unknown"}).status_code==422
+    assert next(s for s in c.get("/state").json()["stations"] if s["id"]==sid)["zone"]=="Asia/Kolkata"
+    assert c.post(f"/stations/{sid}/settings",json={**payload,"zone":"UTC"}).is_success
+    assert next(s for s in c.get("/state").json()["stations"] if s["id"]==sid)["zone"]=="UTC"
+
+
 def test_invitation_exhaustion_idempotence_revocation_and_stale_remove():
     owner,guest,stranger=account(),account(),account()
     sid=station(owner);base=f"/stations/{sid}"

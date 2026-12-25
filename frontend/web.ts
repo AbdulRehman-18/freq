@@ -35,6 +35,7 @@ import css from "./radio.css" with { type: "text" };
 import { clamp, frequency as clampFrequency, dialRotation, wrapIndex, polar, turnDelta, detents } from "./radio-controls";
 import { hardware3D, physicalKey } from "./hardware3d";
 import { DialFoley } from "./dial-foley";
+import { canonicalTimeZone, detectStationTimeZone, supportedTimeZones } from "./timezones";
 type Person = { name: string; id: string };
 type Part = Person & {
   start: number;
@@ -220,6 +221,34 @@ function input(value = "", type = "text") {
   n.value = value;
   n.required = true;
   return n;
+}
+function timeZoneControl(saved?:string){
+  const detected=detectStationTimeZone();
+  const recognized=saved===undefined?detected.value:canonicalTimeZone(saved);
+  const zone=el("select");zone.required=true;zone.autocomplete="off";zone.name="timezone";zone.setAttribute("aria-label","Time zone");
+  if(!recognized){
+    const option=new Option("Choose a time zone","",true,true);option.disabled=true;zone.add(option);
+  }
+  zone.add(new Option("UTC (Coordinated Universal Time)","UTC"));
+  const groups=new Map<string,HTMLOptGroupElement>();
+  for(const value of supportedTimeZones){
+    if(value==="UTC")continue;
+    const area=value.split("/")[0];
+    let group=groups.get(area);
+    if(!group){group=el("optgroup");group.label=area;zone.append(group);groups.set(area,group);}
+    group.append(new Option(value.replaceAll("_"," "),value));
+  }
+  zone.value=recognized||"";
+  const note=el("p","","language-help");note.setAttribute("aria-live","polite");
+  note.id="freq-zone-help-"+crypto.randomUUID();zone.setAttribute("aria-describedby",note.id);
+  const text=saved!==undefined&&!recognized
+    ?"Saved time zone unavailable. Choose a supported time zone before saving."
+    :saved===undefined&&!detected.automatic
+    ?"Device time zone unavailable. UTC is selected; you can change it."
+    :"The daily broadcast follows the selected time zone.";
+  note.textContent=text;
+  zone.addEventListener("change",()=>{note.textContent="The daily broadcast follows the selected time zone.";});
+  return {zone,note};
 }
 function language(value = "en-IN") {
   const n = el("select");
@@ -953,13 +982,11 @@ function panel(title: string, back=false) {
     const edit = title === "Station settings" ? s : undefined;
     const name = input(edit?.name || ""),
       freq = input(edit?.freq || "98.3", "number"),
-      zone = input(
-        edit?.zone || Intl.DateTimeFormat().resolvedOptions().timeZone,
-      ),
+      timeZone = timeZoneControl(edit?.zone),
+      zone = timeZone.zone,
       alarm = input(edit?.alarm || "20:00", "time"),
       lang = language(edit?.lang);
     name.maxLength = 36;name.placeholder="e.g. Our Family FM";
-    zone.autocomplete="off";zone.spellcheck=false;
     freq.min = "88";
     freq.max = "108";
     freq.step = ".1";
@@ -1004,6 +1031,7 @@ function panel(title: string, back=false) {
     frequency.append(hardware, range, labels);
     append(frequency,group("Station details",field("Station name",name)),
       group("Schedule & language",field("Daily broadcast",alarm),field("Time zone",zone),field("Broadcast language",lang)),
+      timeZone.note,
       el("p","Host narration and translated captions use this language. Original and English captions are also available when consented and processed.","language-help"));
     if(edit)append(group("Family & recordings",
       action("Members",()=>panel("Members"),Users,"settings-row"),
@@ -1018,6 +1046,11 @@ function panel(title: string, back=false) {
       try{
         const id=await api(edit?base()+"/settings":"stations",{name:name.value.trim(),freq:+freq.value,zone:zone.value,alarm:alarm.value,lang:lang.value,...(!edit?{request_id:creationRequest}:{})});
         await refresh();select(id);
+      }catch(error){
+        if(error instanceof ApiError&&error.status===422&&/time zone/i.test(error.message)){
+          timeZone.note.textContent=error.message;zone.focus();return;
+        }
+        throw error;
       }finally{save.disabled=false;}
     },Check,"primary");
     if(edit){
@@ -1657,17 +1690,17 @@ function showCreateStation(){
   const name=input();name.maxLength=36;name.placeholder="e.g. Our Family FM";
   const freq=input("98.3","number");freq.min="88";freq.max="108";freq.step=".1";
   const alarm=input("20:00","time"), lang=language("en-IN");
-  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
+  const timeZone=timeZoneControl(),zone=timeZone.zone;
   const creationRequest=crypto.randomUUID();
-  sessionForm(content,[field("Your display name",display),field("Station name",name),field("FM frequency",freq),field("Daily broadcast",alarm),field("Broadcast language",lang)],"Create station",async()=>{
+  sessionForm(content,[field("Your display name",display),field("Station name",name),field("FM frequency",freq),field("Daily broadcast",alarm),field("Time zone",zone),timeZone.note,field("Broadcast language",lang)],"Create station",async()=>{
     const currentEpoch=sessionEpoch;
     if(!display.value.trim()||!name.value.trim())throw new ApiError("Enter a display name and station name.",422);
     await api("profile",form("name",display.value.trim()));
-    const id=await api("stations",{name:name.value.trim(),freq:Number(freq.value),zone,alarm:alarm.value,lang:lang.value,request_id:creationRequest});
+    const id=await api("stations",{name:name.value.trim(),freq:Number(freq.value),zone:zone.value,alarm:alarm.value,lang:lang.value,request_id:creationRequest});
     if(currentEpoch!==sessionEpoch)return;
     await finishStation(id);
   });
-  content.append(el("p","Broadcasts follow your private station time zone. You can change this later."));
+
 }
 function showJoinStation(){
   const {content,top,copy}=shell("join","Join the family.","Use the private invitation your family shared with you.","Join station");

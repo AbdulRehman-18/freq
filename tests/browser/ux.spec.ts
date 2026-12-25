@@ -55,6 +55,12 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   let name='Listener',otpCalls=0,verifyCalls=0,logoutCalls=0,profileCalls=0,stationCalls=0;
   const auth=newSession();
   let stations:any[]=[];
+  // Reproduce a CRA/mobile-emulation-style unsupported device zone without
+  // reading the owner's actual location. Date formatting itself is intact.
+  await page.addInitScript(()=>{
+    const original=Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions=function(){return {...original.call(this),timeZone:'Etc/Unknown'};};
+  });
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
@@ -78,6 +84,7 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
     }
     if(url.pathname==='/stations'&&request.method()==='POST'){
       stationCalls++;const p=request.postDataJSON();
+      expect(p.zone).toBe('Asia/Kolkata');
       stations=[{id:'fixture-station',owner:mockUUID,name:p.name,freq:Number(p.freq).toFixed(1),zone:p.zone,alarm:p.alarm,lang:p.lang,members:[{id:mockUUID,name}],episodes:[],pending:0,drops:[],links:[]}];
       return route.fulfill({json:'fixture-station'});
     }
@@ -123,6 +130,8 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await expect(page.getByRole('heading',{name:'Make it your family’s.'})).toBeVisible({timeout:15000});
   await capture(page,'07-first-station-390');await captureSizes(page,'B04-first-station');
   await btn(page,'Create a station').click();
+  await expect(page.getByLabel('Time zone',{exact:true})).toHaveValue('UTC');
+  await expect(page.getByText('Device time zone unavailable. UTC is selected; you can change it.')).toBeVisible();
   await capture(page,'08-create-390');
   await page.setViewportSize({width:320,height:720});await capture(page,'A07-create-320');
   await page.setViewportSize({width:1440,height:900});await capture(page,'A08-create-1440');
@@ -130,6 +139,7 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await page.getByLabel('Your display name').fill('Fixture Listener');
   await page.getByLabel('Station name').fill('Fixture Radio');
   await page.getByLabel('Broadcast language').selectOption('kn-IN');
+  await page.getByLabel('Time zone',{exact:true}).selectOption('Asia/Kolkata');
   await btn(page,'Create station').click();
   await expect(page.getByRole('heading',{name:'You’re tuned in.'})).toBeVisible({timeout:15000});
   await capture(page,'09-guide-390');await captureSizes(page,'B05-guide');
@@ -164,7 +174,7 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
 test('actual local station invitation, modal drag, back and reduced motion',async({browser,page})=>{
   test.setTimeout(60000);
   await page.goto(origin);await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:25000});
-  await ui(page,'members').click();await btn(page,'Invite family').click();await capture(page,'A09-invite-390');await captureSizes(page,'B06-invite');await btn(page,'Create invite link').click();
+  await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'Invite family',exact:true}).click();await capture(page,'A09-invite-390');await captureSizes(page,'B06-invite');await btn(page,'Create invite link').click();
   const invite=await page.getByLabel('Private invite link').inputValue();
   await btn(page,'Close').click();await expect(page.locator('dialog[open]')).toBeHidden();
   const friend=await browser.newPage({viewport:{width:320,height:720},timezoneId:"UTC"});
@@ -344,7 +354,11 @@ test('approved black radio layout has full physical cassette, separate transport
   await expect(ui(page,'archive')).toHaveAttribute('aria-current','page');
   const full=page.locator('.archive-tile').first();await expect(full).toHaveAttribute('data-hardware-renderer','webgl');
   const bounds=(await full.boundingBox())!;expect(bounds.width/bounds.height).toBeCloseTo(411/112,1);
-  await expect(ui(page,'main')).toBeHidden();
+  // The approved archive retains the upper radio, not the Home cassette
+  // and transport underneath it.
+  await expect(ui(page,'case')).toBeVisible();
+  await expect(deck).toBeHidden();
+  await expect(ui(page,'cassette-card')).toBeHidden();
   await capture(page,'C03-archive-tab-320');
   await ui(page,'inbox').click();await expect(ui(page,'inbox')).toHaveAttribute('aria-current','page');
   await capture(page,'C04-replies-tab-320');
@@ -352,7 +366,7 @@ test('approved black radio layout has full physical cassette, separate transport
   await expect(deck).toBeVisible();
   await ui(page,'profile').click();await expect(page.getByRole('heading',{name:'Profile'})).toBeVisible();await page.keyboard.press('Escape');
   await ui(page,'members').click();
-  await expect(btn(page,'Invite family')).toBeVisible();await expect(page.locator('dialog').getByRole('button',{name:'My profile',exact:true})).toBeVisible();await page.keyboard.press('Escape');
+  await expect(page.locator('dialog').getByRole('button',{name:'Invite family',exact:true})).toBeVisible();await expect(page.locator('dialog').getByRole('button',{name:'My profile',exact:true})).toBeVisible();await page.keyboard.press('Escape');
 });
 
 test('incomplete hosted configuration never downgrades to seeded demo',async({page})=>{

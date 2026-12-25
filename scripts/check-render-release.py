@@ -54,7 +54,7 @@ for p in (root/"frontend/radio.css",root/"frontend/web.ts",root/"frontend/hardwa
 # source, credentials, local data or tests enter the container.
 required_runtime = {"backend/__init__.py", "backend/api.py", "backend/worker.py",
                     "backend/server_security.py", "backend/language_support.py",
-                    "shared/languages.json", "scripts/serve-render.py"}
+                    "shared/languages.json", "shared/timezones.json", "scripts/serve-render.py"}
 assert required_runtime <= candidates, "Incomplete backend/shared runtime"
 docker_allowlist = set((root / ".dockerignore").read_text().splitlines())
 assert {"!" + name for name in required_runtime} <= docker_allowlist, "Missing explicit Docker runtime path"

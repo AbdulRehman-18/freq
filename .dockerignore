@@ -12,6 +12,7 @@ backend/*
 !shared/
 shared/*
 !shared/languages.json
+!shared/timezones.json
 !requirements.txt
 !scripts/
 scripts/*

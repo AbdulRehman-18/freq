@@ -43,8 +43,7 @@ test("two listeners exchange a recording and a private reply", async ({
   await expect(ui(page, "speaker")).toHaveText("Dad");
   await click(page, "cc");
   await expect(ui(page, "words")).toContainText("bicycle");
-  await click(page, "members");
-  await btn(page, "Invite family");
+  await click(page, "invite");
   await btn(page, "Create invite link");
   const link = await page.locator("dialog input").inputValue();
   await btn(page, "Close");
@@ -170,6 +169,10 @@ test("compact navigation, accessible sheets and consent with reduced motion", as
 });
 
 test("independent hardware controls, polar dial, compact landscape and live LED", async ({page}) => {
+  await page.addInitScript(()=>{
+    const original=Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions=function(){return {...original.call(this),timeZone:"Asia/Calcutta"};};
+  });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);
   await expect(ui(page,"digits")).toHaveAttribute("aria-label","98.3");
@@ -177,10 +180,16 @@ test("independent hardware controls, polar dial, compact landscape and live LED"
   if(qa) await page.screenshot({animations:"disabled",path:qa+"/mobile-home.png"});
   await click(page,"station");
   await btn(page,"New station");
+  await expect(page.getByLabel("Time zone",{exact:true})).toHaveValue("Asia/Kolkata");
   await page.getByLabel("Station name",{exact:true}).fill("Lake House");
   await page.getByLabel("FM frequency dial").fill("101.3");
   await btn(page,"Create station");
   await expect(ui(page,"digits")).toHaveAttribute("aria-label","101.3");
+  const savedZone=await page.evaluate(async()=>{
+    const response=await fetch("/state",{headers:{"X-Freq":"1",Authorization:"Bearer "+localStorage.freqToken}});
+    const d=await response.json();return d.stations.find((s:{name:string})=>s.name==="Lake House").zone;
+  });
+  expect(savedZone).toBe("Asia/Kolkata");
   const dial=ui(page,"dial");
   await dial.focus(); await page.keyboard.press("Home");
   await expect(ui(page,"digits")).toHaveAttribute("aria-label","98.3");
