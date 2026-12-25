@@ -10,11 +10,11 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
-from api import clean, convert, langs, obj, purge, queue, promote, stage as save, transaction
+from .api import clean, convert, langs, obj, purge, queue, promote, stage as save, transaction
 
 logger = logging.getLogger(__name__)
 KEY = os.getenv("SARVAM_API_KEY")
-from language_support import PROFILES, caption_targets
+from .language_support import PROFILES, caption_targets
 
 # Keep the short prewritten host transitions in the exact shared language order.
 lines = [PROFILES[lang]["host"] for lang in langs]

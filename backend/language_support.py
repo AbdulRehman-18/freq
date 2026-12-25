@@ -6,7 +6,7 @@ Odia deliberately uses od-IN, not the realtime endpoint's or-IN spelling.
 import json
 from pathlib import Path
 
-PROFILES = json.loads(Path(__file__).with_name("languages.json").read_text(encoding="utf-8"))
+PROFILES = json.loads((Path(__file__).resolve().parents[1] / "shared" / "languages.json").read_text(encoding="utf-8"))
 LANGS = list(PROFILES)
 EXPECTED = {"en-IN", "hi-IN", "kn-IN", "bn-IN", "gu-IN", "mr-IN", "pa-IN", "ta-IN", "te-IN", "ml-IN", "od-IN"}
 if set(LANGS) != EXPECTED or LANGS[0] != "en-IN":

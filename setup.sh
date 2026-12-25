@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+cd "$(dirname "$0")"
 # Build the pinned CLI from the upstream source, outside the app.
 rev=e847056f08953b9848944a4e9662119c3f382dab
 if [ -z "${EXACT_HOME:-}" ] && [ -f .exact-home ]; then EXACT_HOME=$(cat .exact-home); fi

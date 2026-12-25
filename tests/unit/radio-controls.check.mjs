@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 let total=0;
 function test(name,fn){fn(); total++; console.log("PASS",name);}
 const expect=actual=>({toBe:expected=>assert.strictEqual(actual,expected),toEqual:expected=>assert.deepStrictEqual(actual,expected),toBeUndefined:()=>assert.strictEqual(actual,undefined)});
-import {frequency,dialRotation,wrapIndex,turnDelta,polar,detents} from "./radio-controls.ts";
+import {frequency,dialRotation,wrapIndex,turnDelta,polar,detents} from "../../frontend/radio-controls.ts";
 test("limits and wrap",()=>{
   expect(frequency(87)).toBe(88);
   expect(frequency(108.8)).toBe(108);

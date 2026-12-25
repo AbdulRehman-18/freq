@@ -21,12 +21,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from server_security import (
+from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile,
 )
 
-root = Path(os.getenv("DATA_DIR", ".data"))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+root = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / ".data")))
 root.mkdir(parents=True, exist_ok=True, mode=0o700)
 hosted = hosted_config(os.environ)
 low_resource = low_resource_profile(os.environ)
@@ -48,7 +49,7 @@ MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
 OBJECT_STAGE_TTL = 3600
 conversion_slots = threading.BoundedSemaphore(1 if low_resource else 2)
-from language_support import LANGS as langs
+from .language_support import LANGS as langs
 
 
 def uid():
@@ -315,7 +316,7 @@ def station(q, u, name, freq, zone, alarm, lang):
 
 
 def seed(q, u):
-    s = station(q, u, "Family Chaos FM", "98.3", "Asia/Kolkata", "20:00", langs[0])
+    s = station(q, u, "Family Chaos FM", "98.3", "UTC", "20:00", langs[0])
     e = uid()
     audio = b""
     parts = []
@@ -332,7 +333,7 @@ def seed(q, u):
         a, d = uid(), uid()
         q("insert into profiles values (:a,:n)", a=a, n=name)
         q("insert into members values (:s,:a)", s=s, a=a)
-        raw = Path("samples/" + name.lower() + ".mp3").read_bytes()
+        raw = (PROJECT_ROOT / "samples" / (name.lower() + ".mp3")).read_bytes()
         pcm = convert(raw)
         cap = {"en-IN": caption}
         q(
@@ -361,7 +362,7 @@ def seed(q, u):
         "insert into episodes values (:e,:s,:day,'ready',:k,:m,0,0,1,0,0,0)",
         e=e,
         s=s,
-        day=str(datetime.now(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=1)),
+        day=str(datetime.now(ZoneInfo("UTC")).date() - timedelta(days=1)),
         k=save(convert(audio, True)),
         m=json.dumps(parts),
     )
@@ -837,9 +838,9 @@ def config():
     return {"url": url, "key": public_key}
 
 
-dist = Path(os.getenv("DIST_DIR", "dist"))
+dist = Path(os.getenv("DIST_DIR", str(PROJECT_ROOT / "dist")))
 if (dist / "index.html").is_file():
     from fastapi.staticfiles import StaticFiles
 
-    app.mount("/fonts", StaticFiles(directory="radio/assets"), name="fonts")
+    app.mount("/fonts", StaticFiles(directory=PROJECT_ROOT / "radio/assets"), name="fonts")
     app.mount("/", StaticFiles(directory=dist, html=True), name="radio")

@@ -820,3 +820,121 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .root .case .keys button{border-radius:12px;}
 .root .case .record-led{left:9.5%;top:20.5%;width:18.5%;height:59%;}
 .root .case[data-hardware-renderer="webgl"] .dial,.root .case[data-hardware-renderer="webgl"] .keys button{background:none;box-shadow:none;}
+
+/* Session polish: preserve the approved hardware/header, add coherent settings
+   groups and interruptible, focus-safe native sheets. */
+.root:not([data-session="ready"]){padding:0;min-height:100dvh}
+.root [data-ui="session-shell"] .session-heading:focus,
+.root article .sheet-heading h2:focus{outline:none}
+.root dialog[open],.root dialog[open][data-closing="true"],.root dialog[data-variant="page"][open]{animation:none;pointer-events:auto}
+dialog::backdrop{background:rgba(5,5,5,var(--sheet-dim,.74));backdrop-filter:blur(7px)}
+.root dialog:not([data-variant="page"]) article::before{content:none!important;display:none!important}
+.root dialog .sheet-grip{width:100%;height:28px;display:none;justify-content:center;align-items:center;touch-action:none;cursor:grab;margin:-12px 0 -13px;flex:none}
+.root dialog .sheet-grip::after{content:"";width:34px;height:4px;background:#797671;border-radius:5px}
+.root dialog .sheet-grip:active{cursor:grabbing}
+.root article .sheet-title-group{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+.root article .back-sheet,.root article .close-sheet{width:44px;min-width:44px;height:44px;min-height:44px;flex:none}
+.root article .back-sheet{background:transparent;color:#e7e4de;justify-content:flex-start}
+.root article .sheet-heading{min-height:44px}
+.root article .settings-section{display:flex;flex-direction:column;gap:8px;min-width:0}
+.root article .settings-section-label{margin:0;padding:0 4px;color:#a5a19b;font:600 12px/1.3 Inter,system-ui,sans-serif;letter-spacing:.015em}
+.root article .settings-group{display:flex;flex-direction:column;padding:0 13px;background:#161616;border:1px solid #292929;border-radius:13px;min-width:0}
+.root article .settings-group>label,.root dialog[data-sheet="Station settings"] article .settings-group>label,.root dialog[data-sheet="New station"] article .settings-group>label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);align-items:center;gap:12px;min-height:60px;padding:9px 0;color:#eeece8;background:transparent;border:0;border-radius:0;font-size:13px}
+.root article .settings-group>:not(:first-child){border-top:1px solid #2a2a2a!important}
+.root article .settings-group>label input,.root article .settings-group>label select{height:41px;min-width:0;padding:8px 10px;font-size:14px;background:#0e0e0e;border:1px solid #30302f;border-radius:10px}
+.root article .settings-group .settings-row{display:flex;min-height:52px;align-items:center;justify-content:flex-start;text-align:left;gap:12px;border:0;border-radius:0;background:transparent;font-weight:600;padding:10px 0;color:#f3f1ed}
+.root article .settings-group .settings-row svg{color:#c5b9a9}
+.root article .settings-group .settings-row.danger,.root article .destructive-action{color:#ff977e}
+.root article .destructive-action{min-height:48px;background:#281916;border:1px solid #523229;border-radius:13px;width:100%;display:block}
+.root article .profile-badge{display:flex;align-items:center;gap:13px;padding:14px 4px 8px}
+.root article .profile-badge strong,.root article .profile-badge small{display:block;overflow-wrap:anywhere}
+.root article .profile-badge strong{font-size:19px;font-weight:700;letter-spacing:-.4px}
+.root article .profile-badge small{margin-top:4px;font-size:12px;color:#a6a39e}
+.root .profile-avatar{display:grid;place-items:center;border-radius:50%;width:58px;height:58px;background:#9b4e32;color:#fff;font:700 22px Inter,sans-serif;flex:none}
+.root article .language-help{padding:0 4px;margin:-2px 0 4px;color:#a6a39e}
+.root .connection-banner:not([hidden]){width:min(calc(100% - 28px),990px);margin:8px auto 0;padding:9px 12px;background:#211b14;border:1px solid #4c3b26;border-radius:9px;text-align:center;font-size:12px;color:#f0ba75}
+@media(min-width:721px){
+ .root .schedule-title,.root[data-broadcast-busy="false"] .schedule-title{font-size:clamp(15px,1.4vw,19px);white-space:normal;overflow:visible}
+ .root .schedule-title-text{white-space:normal;min-width:0;flex:1;transform:none;line-height:1.12}
+}
+@media(max-width:720px){
+ .root dialog:not([data-variant="page"]) .sheet-grip{display:flex}
+ .root article .settings-group>label,.root dialog[data-sheet="Station settings"] article .settings-group>label,.root dialog[data-sheet="New station"] article .settings-group>label{min-height:57px}
+ .root article .settings-group>label input,.root article .settings-group>label select{font-size:16px}
+ .root dialog:not([data-variant="page"]){max-height:calc(100dvh - max(20px,env(safe-area-inset-top,0px)));scroll-padding-bottom:22px}
+ .root dialog[data-variant="page"]{padding-bottom:24px}
+ /* Expand target hit area, not the approved header glyph geometry. */
+ .root .members,.root .settings,.root .profile{min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){.root dialog,.root article{animation:none!important;transition:none!important}}
+.root article .settings-save{min-height:44px;min-width:49px;padding:0 7px;flex:none;color:#ffa044;background:transparent;border:0;font-size:15px;font-weight:700}
+.root article .settings-save:disabled{color:#8a8177}
+dialog::backdrop{transition:background-color 200ms cubic-bezier(.2,.78,.26,1)}
+dialog[data-closing="true"]::backdrop{background-color:rgba(5,5,5,0)}
+dialog[data-dragging="true"]::backdrop{transition:none}
+@starting-style{dialog[open]::backdrop{background-color:rgba(5,5,5,0)}}
+@media(prefers-reduced-motion:reduce){dialog::backdrop{transition:none!important}}
+
+/* Editorial account and station surfaces; deliberately leave all hardware
+   geometry, renderers, tuning/recording controls and the FREQ header alone. */
+.root dialog:not([data-variant="page"]){background:#121110;border-color:#302b26}
+.root article .sheet-heading h2,.root dialog[data-variant="page"] .sheet-heading h2{
+  font:700 clamp(29px,8vw,38px)/1.06 Inter,system-ui,sans-serif;letter-spacing:-.036em;color:#f4efe6;
+  text-wrap:balance;font-style:normal;min-width:0
+}
+.root dialog[data-sheet="Station settings"] .sheet-heading h2,.root dialog[data-sheet="Cassettes"] .sheet-heading h2{padding-left:10px;border-left:3px solid #ff942e;line-height:1.05}
+.root dialog[data-variant="page"] article{gap:20px}
+.root article .sheet-title-group{min-width:0;gap:7px}
+.root article .sheet-heading{align-items:center;gap:10px;min-height:48px}
+.root article .close-sheet{background:#25221e;color:#f4efe6;border:0;border-radius:50%}
+.root article .back-sheet{color:#f4efe6}
+.root article .settings-section{gap:9px}
+.root article .settings-section-label{padding:0 3px;color:#b0a89d;font:600 12px/1.2 Inter,sans-serif;letter-spacing:.015em}
+.root article .settings-group{background:#161513;border:1px solid #2c2822;border-radius:17px;padding:0 14px}
+.root article .settings-group>label,.root dialog[data-sheet="Station settings"] article .settings-group>label,.root dialog[data-sheet="New station"] article .settings-group>label{min-height:60px;padding:10px 0;gap:9px;color:#e9e3d9;font-size:13px;font-weight:600}
+.root article .settings-group>label input,.root article .settings-group>label select{background:#1f1d19;border:0;border-radius:9px;color:#f4efe6;font-weight:600;text-align:left;min-height:43px;height:auto;font-size:15px;padding:9px 11px}
+.root article .settings-group>label input:focus-visible,.root article .settings-group>label select:focus-visible{outline:2px solid #ff942e;outline-offset:1px}
+.root article .settings-group .settings-row{min-height:56px;font-size:14px;color:#f4efe6;gap:13px}
+.root article .settings-group .settings-row svg{color:#e7d9c7}
+.root article .settings-group .settings-row.danger{color:#ff9a79}
+.root article .primary:not(.mechanical-key){background:#f4efe6;color:#15130f;border:1px solid #f4efe6;border-radius:999px;min-height:54px;font-weight:800;box-shadow:none}
+.root article .primary:not(.mechanical-key) svg{color:#15130f}
+.root article .settings-save{min-height:44px;min-width:61px;border-radius:999px;background:#f4efe6;color:#17130d;padding:0 12px;font-weight:800}
+.root article .settings-save:disabled{opacity:.55;color:#756e63}
+.root article .profile-badge{gap:15px;padding:16px 1px 12px}
+.root article .profile-badge strong{font:700 23px/1.1 Inter,sans-serif;letter-spacing:-.035em}
+.root .profile-avatar{width:65px;height:65px;background:#f4efe6;color:#191713;font-size:27px;font-weight:900;border:0;box-shadow:none}
+.root article .profile-badge small{font-size:12px;color:#b3a99d;margin-top:7px}
+.root article .station-choice{display:grid!important;grid-template-columns:minmax(74px,.7fr) minmax(0,1.5fr) auto;text-align:left;align-items:center;min-height:74px!important;gap:11px!important}
+.station-choice .station-number{display:flex;align-items:flex-end;gap:3px;min-width:0}
+.station-choice .station-number strong{font:900 italic 25px/.98 Inter,sans-serif;letter-spacing:-.08em;color:#f4efe6}
+.station-choice .station-number small{font:700 9px/1.1 Inter,sans-serif;color:#ff9b3c;margin-bottom:2px}
+.station-choice-copy{display:flex;flex-direction:column;gap:4px;min-width:0}
+.station-choice-copy strong{font:700 14px/1.2 Inter,sans-serif;color:#f4efe6;overflow-wrap:anywhere}
+.station-choice-copy small{font-size:11px;color:#aca397}
+.station-choice-end{color:#ff942e}
+.root article .station-choice-end svg{color:#ff942e}
+.invite-editorial-card{display:flex;flex-direction:column;gap:15px;padding:20px;background:#ff942e;color:#20160b;border-radius:22px;min-width:0}
+.invite-stamp{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.invite-stamp span{font:800 10px/1.2 Inter,sans-serif;letter-spacing:.05em;color:#2a1c0e}
+.invite-editorial-heading{font:900 35px/1.02 Inter,sans-serif;letter-spacing:-.035em;max-width:9ch;color:#20160b}
+.invite-numbers{display:grid;grid-template-columns:1fr 1fr;gap:14px;border-top:1px solid #d46e1c;padding-top:13px}
+.invite-numbers div{display:flex;flex-direction:column;gap:3px}
+.invite-numbers div+div{border-left:1px solid #d46e1c;padding-left:13px}
+.invite-numbers strong{font:900 italic 38px/.95 Inter,sans-serif;letter-spacing:-.07em;color:#20160b}
+.invite-numbers small{font:650 11px/1.2 Inter,sans-serif;color:#34200e}
+.editorial-empty{display:flex;align-items:flex-start;flex-direction:column;gap:10px;padding:24px 20px;background:#181613;border:1px solid #302a22;border-radius:20px}
+.empty-emblem{width:57px;height:57px;display:grid;place-items:center;border-radius:50%;color:#1b140c;background:#ff942e}
+.editorial-empty strong{font:900 23px/1.12 Inter,sans-serif;color:#f4efe6;letter-spacing:-.045em}
+.root article .editorial-empty p{color:#b6ada1;line-height:1.4}
+.root article .reply-card{background:#171512;border-color:#2b2620;border-radius:17px}
+@media(max-width:350px){
+ .root article .sheet-heading h2,.root dialog[data-variant="page"] .sheet-heading h2{font-size:29px}
+ .root article .sheet-heading{gap:5px}
+ .root article .settings-save{min-width:54px;padding:0 9px}
+ .root article .settings-group{padding:0 11px}
+ .root article .settings-group>label,.root dialog[data-sheet="Station settings"] article .settings-group>label,.root dialog[data-sheet="New station"] article .settings-group>label{font-size:13px;grid-template-columns:minmax(0,.9fr) minmax(0,1.2fr)}
+ .root article .settings-group>label input,.root article .settings-group>label select{font-size:14px;padding:8px}
+ .root article .station-choice{grid-template-columns:minmax(65px,.8fr) minmax(0,1.5fr) auto;gap:7px!important}
+ .station-choice .station-number strong{font-size:22px}
+}

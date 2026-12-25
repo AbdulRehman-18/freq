@@ -70,7 +70,7 @@ def child(kind):
         os.chdir(ROOT)
         sys.path.insert(0, str(ROOT))
         if kind == "api":
-            from api import app
+            from backend.api import app
             import uvicorn
             uvicorn.run(app, host="0.0.0.0", port=int(os.environ["PORT"]), workers=1,
                         proxy_headers=False, access_log=False, limit_concurrency=8,
@@ -81,7 +81,7 @@ def child(kind):
                 os.nice(5)
             except OSError:
                 pass
-            runpy.run_path(str(ROOT / "worker.py"), run_name="__main__")
+            runpy.run_module("backend.worker", run_name="__main__")
         else:
             raise ValueError("Unknown service child")
     except Exception:
@@ -150,7 +150,7 @@ def main():
             raise ValueError("Static release missing")
         config = settings(dict(os.environ), SECRET_FILE.read_text())
         sys.path.insert(0, str(ROOT))
-        from server_security import hosted_config
+        from backend.server_security import hosted_config
         if hosted_config(config) is None:
             raise ValueError("Hosted config required")
         # Request temp spooling and all incidental local data are ephemeral,

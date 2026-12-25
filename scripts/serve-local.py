@@ -44,8 +44,8 @@ signal.signal(signal.SIGTERM,stop)
 signal.signal(signal.SIGINT,stop)
 try:
     # Both children share only the local SQLite DB; no hosted stack.
-    children.append(subprocess.Popen([sys.executable,"worker.py"],env=config))
-    children.append(subprocess.Popen([sys.executable,"-m","uvicorn","api:app","--host","127.0.0.1","--port","8000","--no-access-log","--no-proxy-headers","--limit-concurrency","25"],env=config))
+    children.append(subprocess.Popen([sys.executable,"-m","backend.worker"],env=config))
+    children.append(subprocess.Popen([sys.executable,"-m","uvicorn","backend.api:app","--host","127.0.0.1","--port","8000","--no-access-log","--no-proxy-headers","--limit-concurrency","25"],env=config))
     print("LOCAL_WORKER_PID",children[0].pid,"LOCAL_API_PID",children[1].pid,flush=True)
     result=children[1].wait()
 finally:

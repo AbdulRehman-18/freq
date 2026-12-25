@@ -9,9 +9,9 @@ import threading
 from pathlib import Path
 
 import pytest
-from server_security import RequestGuard, hosted_config
+from backend.server_security import RequestGuard, hosted_config
 
-spec = importlib.util.spec_from_file_location("serve_render", Path(__file__).with_name("serve-render.py"))
+spec = importlib.util.spec_from_file_location("serve_render", Path(__file__).resolve().parents[2] / "scripts" / "serve-render.py")
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 

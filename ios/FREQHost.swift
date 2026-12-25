@@ -131,7 +131,13 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
     }
     #endif
-    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if (error as NSError).code != NSURLErrorCancelled {failed()}}
+    func suspendPrivateMedia() {
+        guard let web, origin.allows(web.url) else { return }
+        // Fixed lifecycle event only, never a general native bridge. Do not
+        // trigger it on permission prompts; genuine background entry only.
+        web.evaluateJavaScript("window.dispatchEvent(new Event('freq-host-hidden'))",completionHandler:nil)
+    }
+        func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if (error as NSError).code != NSURLErrorCancelled {failed()}}
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){if (error as NSError).code != NSURLErrorCancelled {failed()}}
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){failed()}
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
@@ -168,6 +174,9 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
 @main final class AppDelegate:UIResponder,UIApplicationDelegate{
     var window:UIWindow?
+    func applicationDidEnterBackground(_ application:UIApplication) {
+        (window?.rootViewController as? RadioController)?.suspendPrivateMedia()
+    }
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool{
         let window=UIWindow(frame:UIScreen.main.bounds)
         guard let raw=Bundle.main.object(forInfoDictionaryKey:"FREQOrigin") as? String,

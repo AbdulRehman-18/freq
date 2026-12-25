@@ -128,8 +128,8 @@ with tempfile.TemporaryDirectory(prefix="freq-hosted-smoke-") as temp:
 
         try:
             # The existing additive startup path is the actual migration.
-            import api as api_module
-            import worker
+            from backend import api as api_module
+            from backend import worker
             api=api_module
             with api.transaction(write=False) as q:
                 ledger=q("select version from schema_migrations order by version")
@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix="freq-hosted-smoke-") as temp:
             exposed=status(anonymous.get("/config"),"Public config").json()
             require(exposed=={"url":cfg["SUPABASE_URL"],"key":cfg["SUPABASE_ANON_KEY"]},"Unexpected config payload")
 
-            fixture_station=status(host.post("/stations",json={"name":fixture_name,"freq":99.8,"zone":"Asia/Kolkata","alarm":"20:00","lang":"hi-IN"}),"Create fixture station").json()
+            fixture_station=status(host.post("/stations",json={"name":fixture_name,"freq":99.8,"zone":"UTC","alarm":"20:00","lang":"hi-IN"}),"Create fixture station").json()
             require(re.fullmatch(r"[0-9a-f]{32}",fixture_station),"Unexpected station ID")
             base=f"/stations/{fixture_station}"
             status(observer.get(base+"/episodes"),"Outsider blocked",403)

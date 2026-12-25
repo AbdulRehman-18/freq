@@ -61,8 +61,8 @@ This bundles the TypeScript adapter, runs Exact's web checker and generates the 
 
 ```sh
 .venv/bin/python -m pytest -q
-node_modules/.bin/tsc
-bun run radio-controls.check.mjs
+bun run typecheck
+bun run test:unit
 ```
 
 For a disposable browser test run, install the Chromium browser if it is not already available, then launch a separate synthetic data session:
@@ -79,7 +79,7 @@ In another terminal:
 TEST_ORIGIN=http://127.0.0.1:4187 npm test -- --workers=1
 ```
 
-The API and browser tests exercise access controls, invitation revocation, upload and playback, private replies, deletion, retries, broadcast idempotency, AI consent, microphone permission denial and retry, responsive navigation, editable frequency, and reduced motion.
+The test runner defaults to the isolated fixture port 4187 and rejects the normal preview port 8000 or a remote origin. The API and browser tests exercise access controls, invitation revocation, upload and playback, private replies, deletion, retries, broadcast idempotency, AI consent, microphone permission denial and retry, responsive navigation, editable frequency, and reduced motion.
 
 ## The AI layer: Sarvam
 
@@ -121,10 +121,28 @@ Expo Exact Contract
                  └─ optional consented Sarvam processing
 ```
 
-- `radio/app.contract` and `radio/app.json` define the sole client entry point and routes. The compiled static page loads `web.ts`, which owns audio playback, the browser recorder, forms and API state. `radio.css` supplies responsive semantic layout and a code-native reduced-motion/CSS fallback; `hardware3d.ts` builds and renders actual extruded/cylindrical geometry with procedural material shaders, a shared graphics context and on-demand drawing. Three.js is MIT-licensed (see [notice](docs/THREE-LICENSE.txt)).
-- `api.py` validates identity, station membership, expiring invitation digests and private reply participants. Original and normalized audio are not publicly served.
-- `worker.py` uses a durable daily episode row and lease; FFmpeg assembles normalized speech with segment timing. An episode revision prevents a stale render from publishing after a recording is removed.
-- `test_radio.py` and `radio.spec.ts` cover backend and browser flows.
+- `radio/app.contract` and `radio/app.json` define the sole client entry point and routes. The compiled static page loads `frontend/web.ts`, which owns audio playback, the browser recorder, forms and API state. `frontend/radio.css` supplies responsive semantic layout and a code-native reduced-motion/CSS fallback; `frontend/hardware3d.ts` builds and renders actual extruded/cylindrical geometry with procedural material shaders, a shared graphics context and on-demand drawing. Three.js is MIT-licensed (see [notice](docs/THREE-LICENSE.txt)).
+- `backend/api.py` validates identity, station membership, expiring invitation digests and private reply participants. Original and normalized audio are not publicly served.
+- `backend/worker.py` uses a durable daily episode row and lease; FFmpeg assembles normalized speech with segment timing. An episode revision prevents a stale render from publishing after a recording is removed.
+- `tests/backend/`, `tests/browser/` and `tests/unit/` cover backend, browser and deterministic radio controls.
+
+### Repository layout
+
+```text
+frontend/      TypeScript UI, CSS, WebGL hardware and mechanical sound
+backend/       FastAPI, validated access control, durable episode worker
+shared/        Single language profile table used by both frontend and server
+radio/         Expo Exact contract, approved UI/portrait/font assets
+ios/           Trusted native iOS hybrid host
+android/       Trusted native Android hybrid host
+scripts/       Local/Render supervisors, smoke checks and build utilities
+tests/         browser/, backend/, and unit/ regression suites
+docs/          Design notes, deployment guide, notices and social preview
+samples/       Fictional local demo voice recordings
+dist/          Reviewed Exact static release consumed by the Docker runtime
+```
+
+Local data, credentials, dependencies, caches, and native build outputs are ignored and remain outside the tracked release. The API and worker run as `backend.api:app` and `python -m backend.worker`; root `build.sh` and `dev.sh` remain the normal commands. See [frontend lifecycle](docs/FRONTEND-UX.md) and [Render runbook](docs/RENDER.md).
 
 No React or Next.js runtime is used, and there is no separate mobile-project copy.
 
@@ -174,7 +192,7 @@ To start a stopped local preview without sourcing any hosted credentials, first 
 For hosted testing, use a dedicated Supabase project:
 
 1. Enable email magic links and allow your HTTPS return origin.
-2. Create a **private**, non-versioned Storage bucket named `freq`, with a 24,000,000-byte object limit and the exact server audio/opaque-object MIME allowlist in `server_security.py`. Do not add direct public, anon or authenticated object policies. The dedicated project must keep Storage RLS enabled. The owner's actual `freq` bucket was created and verified on 25 Dec 2026; FREQ validates these settings at hosted startup rather than silently accepting a broad policy.
+2. Create a **private**, non-versioned Storage bucket named `freq`, with a 24,000,000-byte object limit and the exact server audio/opaque-object MIME allowlist in `backend/server_security.py`. Do not add direct public, anon or authenticated object policies. The dedicated project must keep Storage RLS enabled. The owner's actual `freq` bucket was created and verified on 25 Dec 2026; FREQ validates these settings at hosted startup rather than silently accepting a broad policy.
 3. Configure the variables listed in `.env.example` in a private `.env` file for Compose, including the exact HTTPS `PUBLIC_ORIGIN`. Use a PostgreSQL connection URL with `postgresql+psycopg`, TLS, and a database role that can create and own the `freq` schema.
 4. Keep the service-role key, database URL and Sarvam credentials on the server. The browser receives only the public project URL and anon key.
 

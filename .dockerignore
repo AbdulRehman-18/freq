@@ -2,11 +2,16 @@
 # are copied into the build context root by the platform, so never COPY . .
 *
 !Dockerfile
-!api.py
-!worker.py
-!server_security.py
-!language_support.py
-!languages.json
+!backend/
+backend/*
+!backend/__init__.py
+!backend/api.py
+!backend/worker.py
+!backend/server_security.py
+!backend/language_support.py
+!shared/
+shared/*
+!shared/languages.json
 !requirements.txt
 !scripts/
 scripts/*
@@ -18,12 +23,14 @@ dist/*
 !dist/assets/
 dist/assets/*
 !dist/assets/radio.*.js
+!dist/assets/session.*.css
 !radio/
 radio/*
 !radio/assets/
 radio/assets/*
 !radio/assets/*.woff2
 !radio/assets/*-license.txt
+!radio/assets/freq-app-icon.svg
 
 # The three separately illustrated fictional voices only (no device imagery).
 !radio/assets/avatars/

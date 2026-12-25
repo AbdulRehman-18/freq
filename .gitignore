@@ -14,6 +14,7 @@ dist/*
 !dist/assets/
 dist/assets/*
 !dist/assets/radio.*.js
+!dist/assets/session.*.css
 radio/assets/radio.js
 radio/.exact/
 test-results/
@@ -35,3 +36,10 @@ freq-runtime.env
 # Prior concept-reference crops: preserve locally during preview migration,
 # never use them in the modeled UI or include them in the release.
 radio/assets/concept/
+
+# Local editor/OS and test-generated metadata
+.DS_Store
+*.py[cod]
+.coverage
+htmlcov/
+.mypy_cache/

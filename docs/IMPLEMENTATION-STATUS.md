@@ -110,7 +110,7 @@ Verified **10/10** Playwright tests covering two-listener/private reply, playbac
 
 ### Multilingual proof (25 Dec 2026)
 
-One `languages.json` profile table drives the web language selectors, server validation and localized prewritten transitions. Hindi, Kannada, Bengali, Gujarati, Marathi, Punjabi, Tamil, Telugu, Malayalam, Odia (`od-IN` for these REST APIs) and English are supported for selected input/host language. Each consented drop generates its original transcript plus the station's chosen broadcast language and English when different; cached successful variants are reused, no fan-out to all ten locales. The total episode budget is 144 actual provider attempts and quota/auth rejection suppresses further calls in that attempt. Unavailable player captions are visibly labeled instead of misrepresenting another language. No database schema migration is required.
+One `shared/languages.json` profile table drives the web language selectors, server validation and localized prewritten transitions. Hindi, Kannada, Bengali, Gujarati, Marathi, Punjabi, Tamil, Telugu, Malayalam, Odia (`od-IN` for these REST APIs) and English are supported for selected input/host language. Each consented drop generates its original transcript plus the station's chosen broadcast language and English when different; cached successful variants are reused, no fan-out to all ten locales. The total episode budget is 144 actual provider attempts and quota/auth rejection suppresses further calls in that attempt. Unavailable player captions are visibly labeled instead of misrepresenting another language. No database schema migration is required.
 
 **Actual live test, exactly 40/40 approved requests, all HTTP 200, no retries or top-up:**
 

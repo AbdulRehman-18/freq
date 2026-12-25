@@ -13,7 +13,7 @@ The checked-in `dist/` consists only of two generated HTML documents and the con
 On an existing working checkout use the normal Exact build. On a clean checkout or if the emitter refuses an existing generated output, build into a fresh temporary output path via `DIST_DIR`, inspect the result, and replace only the reviewed generated files under the canonical `dist/`. Do not commit local compiler outputs or stale hashed bundles. Before each approved release:
 
 ```sh
-.venv/bin/python -m pytest -q test_radio.py scripts/test_render.py
+.venv/bin/python -m pytest -q tests/backend
 node_modules/.bin/tsc --noEmit
 .venv/bin/python scripts/check-render-release.py
 git diff --check

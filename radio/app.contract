@@ -3,8 +3,11 @@ routes nav:
 
 component App:
   view:
-    column data-ui="root" data-captions="false" data-mode="home" data-freqscreen="radio":
+    column data-ui="root" data-session="boot" data-captions="false" data-mode="home" data-freqscreen="radio":
       head title="FREQ. — Family radio" description="A private radio station for your family."
+      column data-ui="session-shell":
+        text "FREQ." data-ui="boot-wordmark"
+        text "Connecting…" data-ui="boot-status"
       Header()
       column data-ui="main":
         RadioFace()

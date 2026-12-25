@@ -7,7 +7,7 @@ test.use({
     ],
   },
 });
-const origin = process.env.TEST_ORIGIN || "http://127.0.0.1:8000";
+const origin = process.env.TEST_ORIGIN || "http://127.0.0.1:4187";
 const ui = (p: Page, id: string) => p.locator('[data-ui="' + id + '"]');
 const click = (p: Page, id: string) => ui(p, id).click();
 const btn = (p: Page, name: string) =>

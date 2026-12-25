@@ -3,7 +3,10 @@
   "scripts": {
     "build": "sh build.sh",
     "dev": "sh dev.sh",
-    "test": "playwright test"
+    "test": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "bun run tests/unit/radio-controls.check.mjs",
+    "test:backend": ".venv/bin/python -m pytest -q"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.121.0",

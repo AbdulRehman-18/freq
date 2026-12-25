@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {detentSamples} from './dial-foley';
+import {detentSamples} from '../../frontend/dial-foley';
 const origin=process.env.TEST_ORIGIN||'http://127.0.0.1:4187';
 test.use({launchOptions:{args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']}});
 

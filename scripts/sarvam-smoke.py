@@ -47,8 +47,7 @@ try:
         temp = Path(work)
         os.environ["DATA_DIR"] = str(temp / "data")
         os.environ["DIST_DIR"] = str(temp / "none")
-        import api
-        import worker
+        from backend import api, worker
         import httpx
         from fastapi.testclient import TestClient
 
@@ -121,7 +120,7 @@ try:
 
         worker.httpx.post = bounded_post
         c = TestClient(api.app,headers={"authorization":"Bearer "+uuid4().hex,"x-freq":"1"})
-        s = c.post("/stations",json=dict(name="Fictional provider smoke",freq=99.8,zone="Asia/Kolkata",alarm="20:00",lang="hi-IN"))
+        s = c.post("/stations",json=dict(name="Fictional provider smoke",freq=99.8,zone="UTC",alarm="20:00",lang="hi-IN"))
         s.raise_for_status()
         sid = s.json()
         drop = c.post(f"/stations/{sid}/drops",

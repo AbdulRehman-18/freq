@@ -17,9 +17,12 @@ with (p/"Info.plist").open("wb") as f:
     plistlib.dump({
       "CFBundleDevelopmentRegion":"en","CFBundleExecutable":"FREQ","CFBundleIdentifier":"fm.freq.family.hybrid.dev",
       "CFBundleDisplayName":"FREQ.","CFBundleName":"FREQ","CFBundlePackageType":"APPL",
-      "CFBundleShortVersionString":"0.1.0","CFBundleVersion":"1","MinimumOSVersion":"18.0",
+      "CFBundleShortVersionString":"0.2.0","CFBundleVersion":"2","MinimumOSVersion":"18.0",
       "LSRequiresIPhoneOS":True,"UIDeviceFamily":[1,2],
-      "UILaunchScreen":{},"UIViewControllerBasedStatusBarAppearance":True,
+      "UILaunchScreen":{},"UIUserInterfaceStyle":"Dark","UIViewControllerBasedStatusBarAppearance":True,
+      "CFBundleIconFile":"AppIcon60x60",
+      "CFBundleIcons":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60"],"UIPrerenderedIcon":True}},
+      "CFBundleIcons~ipad":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60","AppIcon76x76","AppIcon83.5x83.5"],"UIPrerenderedIcon":True}},
       "UISupportedInterfaceOrientations":["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],
       "UISupportedInterfaceOrientations~ipad":["UIInterfaceOrientationPortrait","UIInterfaceOrientationPortraitUpsideDown","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],
       "NSMicrophoneUsageDescription":"Record a voice drop or private reply only when you tap Record.",
@@ -27,6 +30,15 @@ with (p/"Info.plist").open("wb") as f:
       "CFBundleSupportedPlatforms":["iPhoneSimulator"],
     },f,fmt=plistlib.FMT_XML)
 PY
+# Generate exact original mark at native output sizes, no raster scaling.
+icon_tool=$(mktemp -d "${TMPDIR:-/tmp}/freq-icon-build.XXXXXXXX")
+trap 'rm -rf "$icon_tool"' EXIT
+xcrun swiftc -O ../scripts/make-brand-icon.swift -o "$icon_tool/icon"
+"$icon_tool/icon" "$out/AppIcon60x60@2x.png" 120
+"$icon_tool/icon" "$out/AppIcon60x60@3x.png" 180
+"$icon_tool/icon" "$out/AppIcon76x76@2x.png" 152
+"$icon_tool/icon" "$out/AppIcon83.5x83.5@2x.png" 167
+"$icon_tool/icon" "$out/AppIcon1024.png" 1024
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 arch=$(uname -m)
 xcrun --sdk iphonesimulator swiftc -parse-as-library -O -target "$arch-apple-ios18.0-simulator" -sdk "$sdk" FREQHost.swift -framework UIKit -framework WebKit -o "$out/FREQ"

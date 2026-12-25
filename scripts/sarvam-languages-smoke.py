@@ -10,7 +10,7 @@ from uuid import uuid4
 
 root=Path(__file__).resolve().parents[1]
 os.chdir(root);sys.path.insert(0,str(root))
-from language_support import LANGS,PROFILES,caption_targets
+from backend.language_support import LANGS,PROFILES,caption_targets
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--stored-key',action='store_true')
@@ -48,7 +48,8 @@ calls=[];verified=[]
 try:
     with tempfile.TemporaryDirectory(prefix='freq-language-smoke-') as work:
         temp=Path(work);os.environ['DATA_DIR']=str(temp/'db');os.environ['DIST_DIR']=str(temp/'no-static')
-        import api, worker, httpx
+        from backend import api, worker
+        import httpx
         from fastapi.testclient import TestClient
         # Preflight local fictional inputs before spending a single credit.
         available=subprocess.check_output(['say','-v','?'],text=True,timeout=10)
@@ -108,7 +109,7 @@ try:
                 if path=='text-to-speech' and not value.get('audios'):raise SmokeStop('Empty TTS audio: '+target)
                 return res
             worker.httpx.post=bounded_post
-            s=client.post('/stations',json=dict(name='Fictional '+target,freq=99.8,zone='Asia/Kolkata',alarm='20:00',lang=target));s.raise_for_status();sid=s.json()
+            s=client.post('/stations',json=dict(name='Fictional '+target,freq=99.8,zone='UTC',alarm='20:00',lang=target));s.raise_for_status();sid=s.json()
             d=client.post(f'/stations/{sid}/drops',files={'audio':(filename,clip,mime)},data={'request_id':str(uuid4()),'consent':'true','lang':source});d.raise_for_status();drop=d.json()
             eid=client.post(f'/stations/{sid}/episodes').json();worker.tick(False)
             ep=client.get('/episodes/'+eid);ep.raise_for_status();parts=json.loads(ep.json()['manifest'])

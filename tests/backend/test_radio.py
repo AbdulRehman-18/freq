@@ -10,10 +10,9 @@ for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "S
     os.environ.pop(key, None)
 from fastapi.testclient import TestClient
 
-import api
-import worker
+from backend import api, worker
 
-sample = Path("samples/mum.mp3").read_bytes()
+sample = (Path(__file__).resolve().parents[2] / "samples" / "mum.mp3").read_bytes()
 
 
 def account():
@@ -26,7 +25,7 @@ def station(c):
     return c.post(
         "/stations",
         json=dict(
-            name="Test", freq=99.9, zone="Asia/Kolkata", alarm="00:00", lang="hi-IN"
+            name="Test", freq=99.9, zone="UTC", alarm="00:00", lang="hi-IN"
         ),
     ).json()
 
@@ -179,7 +178,7 @@ def test_mixed_consent_daily_show(monkeypatch):
     ]
 
 def test_configuration_and_request_boundary():
-    from server_security import hosted_config, storage_headers, MAX_CONTROL_BODY
+    from backend.server_security import hosted_config, storage_headers, MAX_CONTROL_BODY
     import pytest
     for env in ({"HOSTED":"1"}, {"SUPABASE_URL":"https://example.invalid"}):
         with pytest.raises(RuntimeError):
@@ -271,7 +270,7 @@ def test_revocation_during_storage_read(monkeypatch):
     assert other.get("/audio/"+e).status_code==403
 
 def test_hosted_auth_and_private_storage_contract(monkeypatch):
-    from server_security import hosted_config
+    from backend.server_security import hosted_config
     from contextlib import contextmanager
     import httpx
     ctx = hosted_config({
@@ -293,7 +292,7 @@ def test_hosted_auth_and_private_storage_contract(monkeypatch):
             if headers["Authorization"]=="Bearer allowed-jwt":
                 return httpx.Response(200,json={"id":identity},request=request)
             return httpx.Response(401,request=request)
-        from server_security import MAX_STORAGE_BYTES, STORAGE_MIME_TYPES
+        from backend.server_security import MAX_STORAGE_BYTES, STORAGE_MIME_TYPES
         return httpx.Response(200,json={"id":"freq","name":"freq","public":False,"type":"STANDARD","versioning_status":"DISABLED","file_size_limit":MAX_STORAGE_BYTES,"allowed_mime_types":list(STORAGE_MIME_TYPES)},request=request)
     def fake_request(method,url,headers,**kwargs):
         observed.append((method,url,headers.copy(),kwargs))
@@ -368,7 +367,7 @@ def test_first_transition_is_bounded_and_applied(monkeypatch):
     assert seen==["v2/chat/completions","text-to-speech"]
 
 def test_private_bucket_metadata_policy():
-    from server_security import MAX_STORAGE_BYTES, STORAGE_MIME_TYPES, valid_private_bucket
+    from backend.server_security import MAX_STORAGE_BYTES, STORAGE_MIME_TYPES, valid_private_bucket
     expected={"id":"freq","name":"freq","public":False,"type":"STANDARD",
               "versioning_status":"DISABLED","file_size_limit":MAX_STORAGE_BYTES,
               "allowed_mime_types":list(STORAGE_MIME_TYPES)}
@@ -385,7 +384,7 @@ def test_all_supported_language_workflows_and_cost_bounded_cache(monkeypatch):
     """Real API + worker + composed audio using controlled synthetic provider
     responses. This confirms requests/permissions and each locale's pipeline,
     not live provider recognition or voice quality."""
-    from language_support import PROFILES, LANGS, caption_targets
+    from backend.language_support import PROFILES, LANGS, caption_targets
     import base64, json
     assert len(LANGS)==11 and "od-IN" in LANGS and "or-IN" not in LANGS
     assert len(set(LANGS))==11
@@ -393,7 +392,7 @@ def test_all_supported_language_workflows_and_cost_bounded_cache(monkeypatch):
     for i,source in enumerate(LANGS):
         selected=LANGS[(i+1)%len(LANGS)]
         client=account()
-        config=dict(name="Fictional locale test",freq=97.5,zone="Asia/Kolkata",alarm="20:00",lang=selected)
+        config=dict(name="Fictional locale test",freq=97.5,zone="UTC",alarm="20:00",lang=selected)
         created=client.post("/stations",json=config);assert created.is_success
         sid=created.json();base=f"/stations/{sid}"
         drop=client.post(base+"/drops",files={"audio":("fictional.mp3",sample,"audio/mpeg")},data={"request_id":uuid4().hex,"consent":"true","lang":source});assert drop.is_success
@@ -436,7 +435,7 @@ def test_all_supported_language_workflows_and_cost_bounded_cache(monkeypatch):
         assert stored==parts[1]["captions"]
         before=len(calls);assert worker.captions({},row,b"",selected)==stored;assert len(calls)==before
     # Reject incorrect endpoint code and non-supported languages at both boundaries.
-    c=account();config=dict(name="Locale rejection",freq=90.2,zone="Asia/Kolkata",alarm="20:00",lang="or-IN")
+    c=account();config=dict(name="Locale rejection",freq=90.2,zone="UTC",alarm="20:00",lang="or-IN")
     assert c.post("/stations",json=config).status_code==422
     config['lang']='od-IN';sid=c.post("/stations",json=config).json()
     assert c.post(f"/stations/{sid}/drops",files={"audio":("fictional.mp3",sample,"audio/mpeg")},data={"request_id":uuid4().hex,"consent":"true","lang":"fr-FR"}).status_code==422

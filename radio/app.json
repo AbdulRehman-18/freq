@@ -1,5 +1,5 @@
 {
-  "name": "FREQ. — Family radio",
+  "name": "FREQ. \u2014 Family radio",
   "lang": "en",
   "app": {
     "id": "fm.freq.family",
@@ -10,11 +10,18 @@
     "panel",
     "captions",
     "mode",
-    "freqscreen"
+    "freqscreen",
+    "session"
   ],
   "host": {
     "web": {
       "head": [
+        {
+          "link": {
+            "rel": "stylesheet",
+            "href": "/assets/session.css"
+          }
+        },
         {
           "script": {
             "defer": true,
