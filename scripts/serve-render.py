@@ -5,6 +5,7 @@ only the five allowlisted service values; no environment values are logged.
 The immutable static release is built before Git push, not on the 0.1 CPU host.
 """
 import os
+import re
 import runpy
 import signal
 import subprocess
@@ -36,6 +37,29 @@ def parse_secrets(source):
     return result
 
 
+def verify_project_identity(secrets):
+    """The hosted Auth/Storage project and session-pooler DB must agree."""
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import ArgumentError
+    try:
+        url = urlsplit(secrets["SUPABASE_URL"])
+        match = re.fullmatch(r"([a-z0-9]{20})[.]supabase[.]co", url.hostname or "")
+        if (url.scheme != "https" or not match or url.username is not None or url.password is not None
+                or url.port is not None or url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError
+        ref = match[1]
+        db = make_url(secrets["DATABASE_URL"])
+        if (db.drivername != "postgresql+psycopg" or db.username != "postgres." + ref
+                or not db.password or not db.host or not db.host.endswith(".pooler.supabase.com")
+                or db.port != 5432 or db.database != "postgres"
+                or db.query.get("sslmode") not in ("require", "verify-ca", "verify-full")
+                or not secrets["SUPABASE_ANON_KEY"].startswith("sb_publishable_")
+                or not secrets["SUPABASE_SERVICE_KEY"].startswith("sb_secret_")):
+            raise ValueError
+    except (KeyError, AttributeError, TypeError, ValueError, ArgumentError):
+        raise ValueError("Hosted Supabase project/session-pooler/credential type mismatch") from None
+
+
 def settings(env, secret_text):
     # Trust the platform's fixed external URL, never a request Host or
     # X-Forwarded header. A custom origin is deliberately out of this profile.
@@ -58,8 +82,10 @@ def settings(env, secret_text):
         raise ValueError("Invalid Render PORT") from None
     # Always source the credentials from the runtime file. Do not inherit an
     # accidental build-time value, alternate DB or new Sarvam credential.
-    result = {k: v for k, v in env.items() if k not in ALLOWED}
-    result.update(parse_secrets(secret_text))
+    result = {k: v for k, v in env.items() if k not in ALLOWED and k != "FREQ_ALLOW_HOSTED_MIGRATION"}
+    secrets = parse_secrets(secret_text)
+    verify_project_identity(secrets)
+    result.update(secrets)
     result.update(HOSTED="1", PUBLIC_ORIGIN=public, PORT=str(port), FREQ_RENDER_PROFILE="1",
                   DIST_DIR=str(ROOT / "dist"), PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
     return result

@@ -9,24 +9,27 @@ import threading
 from pathlib import Path
 
 import pytest
-from backend.server_security import RequestGuard, hosted_config
+from backend.server_security import RequestGuard, hosted_config, verify_existing_freq_schema
 
 spec = importlib.util.spec_from_file_location("serve_render", Path(__file__).resolve().parents[2] / "scripts" / "serve-render.py")
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 
+REF = "a" * 20
+POOLER = "fixture.pooler.supabase.com"
 FAKE = "\n".join([
-    "SUPABASE_URL=https://fixture.example.invalid",
-    "SUPABASE_ANON_KEY=public-fixture",
-    "SUPABASE_SERVICE_KEY=server-fixture",
-    "DATABASE_URL=postgresql+psycopg://fake:fake@fixture.example.invalid/postgres?sslmode=require",
+    f"SUPABASE_URL=https://{REF}.supabase.co",
+    "SUPABASE_ANON_KEY=sb_publishable_fixture",
+    "SUPABASE_SERVICE_KEY=sb_secret_fixture",
+    f"DATABASE_URL=postgresql+psycopg://postgres.{REF}:fake@{POOLER}:5432/postgres?sslmode=require",
     "SARVAM_API_KEY=fixture-key",
 ])
 RENDER = {"RENDER": "true", "RENDER_EXTERNAL_URL": "https://freq-fixture.onrender.com", "PORT": "12345"}
 
 
 def test_hosted_settings_never_fallback_or_inherit_old_key():
-    config = launcher.settings({**RENDER, "HOSTED": "0", "SARVAM_API_KEY": "ignore-me", "DATA_DIR": "stale"}, FAKE)
+    config = launcher.settings({**RENDER, "HOSTED": "0", "SARVAM_API_KEY": "ignore-me", "DATA_DIR": "stale", "FREQ_ALLOW_HOSTED_MIGRATION":"1"}, FAKE)
+    assert "FREQ_ALLOW_HOSTED_MIGRATION" not in config
     assert config["HOSTED"] == "1"
     assert config["PORT"] == "12345"
     assert config["FREQ_RENDER_PROFILE"] == "1"
@@ -39,9 +42,48 @@ def test_hosted_settings_never_fallback_or_inherit_old_key():
                 {"PUBLIC_ORIGIN":"https://elsewhere.onrender.com"}, {"PORT":"not-a-port"}, {"PORT":"80"}):
         with pytest.raises(ValueError):
             launcher.settings({**RENDER, **bad}, FAKE)
-    for bad in ("", FAKE + "\nHOSTED=0", FAKE + "\nSUPABASE_URL=duplicate", FAKE.replace("DATABASE_URL=", "OTHER=")):
+    for bad in ("", FAKE + "\nHOSTED=0", FAKE + "\nSUPABASE_URL=duplicate", FAKE.replace("DATABASE_URL=", "OTHER="),
+                FAKE.replace(f"postgres.{REF}:", f"postgres.{'b'*20}:"),
+                FAKE.replace(POOLER,"fixture.example.invalid"), FAKE.replace("sslmode=require","sslmode=disable"),
+                FAKE.replace("sb_publishable_fixture","sb_secret_fixture"),
+                FAKE.replace("sb_secret_fixture","sb_publishable_fixture")):
         with pytest.raises(ValueError):
             launcher.settings(RENDER, bad)
+
+
+def test_existing_hosted_schema_gate_is_read_only_and_fails_closed():
+    expected={"profiles","schema_migrations"}
+    def fixture(*,tables=None,versions=(1,2),schema_grant=False,table_grant=0):
+        calls=[]
+        def q(sql,**params):
+            calls.append(sql)
+            assert sql.lstrip().lower().startswith("select")
+            if "relrowsecurity" in sql:
+                return tables if tables is not None else [{"name":v,"rls":True} for v in expected]
+            if "schema_migrations" in sql:
+                return [{"version":v} for v in versions]
+            if "has_schema_privilege" in sql:
+                assert params["role"] in ("anon","authenticated")
+                return [{"permitted":schema_grant}]
+            if "has_table_privilege" in sql:
+                assert params["role"] in ("anon","authenticated")
+                return [{"exposed":table_grant}]
+            raise AssertionError("Unknown verification query")
+        return q,calls
+    q,calls=fixture()
+    verify_existing_freq_schema(q,expected,2)
+    assert len(calls)==6
+    for mutation in ({"tables":[{"name":"profiles","rls":True}]},
+                     {"tables":[{"name":v,"rls":False} for v in expected]},
+                     {"versions":(1,)},{"schema_grant":True},{"table_grant":1}):
+        q,_=fixture(**mutation)
+        with pytest.raises(RuntimeError):
+            verify_existing_freq_schema(q,expected,2)
+
+
+def test_container_default_runs_supervisor_not_single_api():
+    dockerfile=(Path(__file__).resolve().parents[2]/"Dockerfile").read_text()
+    assert 'CMD ["python","scripts/serve-render.py"]' in dockerfile
 
 
 def test_render_low_resource_gate_covers_complete_response():

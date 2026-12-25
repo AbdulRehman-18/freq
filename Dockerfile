@@ -11,4 +11,4 @@ COPY scripts/serve-render.py scripts/serve-render.py
 RUN useradd --create-home freq && mkdir .data && chown freq .data
 USER freq
 ENV HOSTED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-CMD ["uvicorn","backend.api:app","--host","0.0.0.0","--port","8000","--no-access-log","--no-proxy-headers","--limit-concurrency","25"]
+CMD ["python","scripts/serve-render.py"]

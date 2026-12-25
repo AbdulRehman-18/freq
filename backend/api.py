@@ -23,7 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
-    is_demo_token, storage_headers, low_resource_profile,
+    is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +125,13 @@ def init():
             if grants:
                 raise RuntimeError("Dedicated FREQ Storage must not grant direct public/anon/authenticated object access")
             q("select pg_advisory_xact_lock(8142298)")
-            q("create schema if not exists freq")
+            existing = q("select to_regnamespace('freq') is not null as present")[0]["present"]
+            if existing:
+                verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
+                return
+            if os.getenv("FREQ_ALLOW_HOSTED_MIGRATION") != "1":
+                raise RuntimeError("FREQ schema absent; run the explicit reviewed fresh-project migration")
+            q("create schema freq")
         for table, fields in {**schema, **additional_schema}.items():
             q(f"create table if not exists {table} ({fields})")
             if hosted:
@@ -142,6 +148,8 @@ def init():
                     q(f"revoke all on all tables in schema freq from {role}")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
+        if hosted:
+            verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
 
 def verify_private_bucket():

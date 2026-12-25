@@ -43,6 +43,31 @@ def valid_private_bucket(metadata):
         return False
     return metadata.get("versioning_enabled") in (None, False)
 
+def verify_existing_freq_schema(q, expected_tables, schema_version):
+    """A hosted restart validates an existing dedicated namespace, without DDL.
+
+    An unexpected table, migration ledger, RLS setting or direct-client grant
+    is an operator error. Never silently alter such a namespace on startup.
+    """
+    tables = q("""select c.relname as name,c.relrowsecurity as rls
+        from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+        where n.nspname='freq' and c.relkind in ('r','p')""")
+    if {row["name"] for row in tables} != set(expected_tables) or not all(row["rls"] for row in tables):
+        raise RuntimeError("Existing FREQ schema/table manifest or RLS differs; review before deployment")
+    ledger = q("select version from freq.schema_migrations order by version")
+    if [row["version"] for row in ledger] != list(range(1, schema_version + 1)):
+        raise RuntimeError("Existing FREQ migration version differs; explicit migration review required")
+    for role in ("anon","authenticated"):
+        # Supabase's API roles inherit PUBLIC privileges as well.
+        permitted = q("select has_schema_privilege(cast(:role as name),'freq','USAGE,CREATE') as permitted", role=role)[0]["permitted"]
+        exposed = q("""select count(*) as exposed from pg_catalog.pg_class c
+            join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+            where n.nspname='freq' and c.relkind in ('r','p')
+            and has_table_privilege(cast(:role as name),c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')""",role=role)[0]["exposed"]
+        if permitted or exposed:
+            raise RuntimeError("Existing FREQ namespace grants direct API role access; review before deployment")
+
+
 MAX_UPLOADS = 3
 
 
