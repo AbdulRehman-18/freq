@@ -1,0 +1,12 @@
+FROM python:3.13-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata && apt-get clean
+WORKDIR /srv
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY api.py worker.py ./
+COPY dist/ dist/
+COPY radio/assets/ radio/assets/
+RUN useradd --create-home freq && mkdir .data && chown freq .data
+USER freq
+ENV HOSTED=1
+CMD ["uvicorn","api:app","--host","0.0.0.0","--port","8000","--no-access-log"]
