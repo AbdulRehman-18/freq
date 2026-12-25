@@ -272,7 +272,6 @@ function setView(view: "radio" | "replies" | "archive" | "settings") {
   root.dataset.freqscreen = view;
   const ids = ["radio", "inbox", "archive"];
   const selected = view === "archive" ? 2 : view === "replies" ? 1 : 0;
-  root.style.setProperty("--nav-index",String(selected));
   ids.forEach((id, i) => {
     if (i === selected) button(id).setAttribute("aria-current", "page");
     else button(id).removeAttribute("aria-current");
@@ -478,22 +477,6 @@ function brandMark() {
   letterforms.setAttribute("fill","currentColor");letterforms.setAttribute("fill-rule","evenodd");
   letterforms.setAttribute("d","M228.00 4.92 L220.00 6.79 L214.00 9.66 L209.31 13.00 L204.67 18.00 L202.59 21.00 L198.64 29.00 L194.49 40.00 L193.22 46.00 L193.16 50.00 L193.68 53.00 L194.96 56.00 L196.48 58.00 L199.00 60.22 L202.35 62.00 L210.00 64.08 L222.00 64.51 L227.00 72.08 L243.00 72.17 L244.16 71.00 L239.50 63.00 L239.33 62.00 L248.00 56.53 L252.31 52.00 L254.46 49.00 L257.43 43.00 L263.37 28.00 L264.32 24.00 L264.27 18.00 L263.49 15.00 L261.00 11.00 L257.43 8.00 L254.00 6.31 L248.00 4.90 L244.00 4.61Z M38.00 5.89 L33.00 7.36 L27.00 10.73 L24.00 13.44 L20.62 18.00 L2.49 62.00 L2.44 63.00 L3.00 63.45 L19.00 63.43 L21.10 60.00 L27.93 43.00 L29.00 42.21 L61.00 42.17 L62.48 40.00 L64.46 35.00 L65.90 31.00 L65.68 30.00 L65.00 29.68 L35.00 29.66 L33.83 29.00 L35.76 24.00 L36.97 22.00 L39.00 20.08 L43.00 18.52 L73.00 18.24 L74.34 17.00 L78.94 6.00 L78.00 5.15 L44.00 5.24Z M84.00 5.93 L78.81 17.00 L59.63 63.00 L61.00 63.43 L76.00 63.45 L78.11 60.00 L84.00 45.79 L85.00 44.88 L86.00 44.77 L93.00 44.80 L96.00 44.89 L97.44 46.00 L102.87 60.00 L105.00 63.36 L122.00 63.49 L122.58 63.00 L122.40 62.00 L114.82 45.00 L115.00 44.29 L116.00 43.57 L121.70 42.00 L127.00 39.06 L130.16 36.00 L133.30 32.00 L135.42 28.00 L137.43 21.00 L137.34 16.00 L136.00 12.29 L134.00 9.75 L131.47 8.00 L129.00 6.80 L125.00 5.75 L86.00 5.32Z M162.00 5.95 L158.00 7.15 L153.00 9.74 L149.06 13.00 L145.83 17.00 L143.17 22.00 L133.83 45.00 L132.57 51.00 L133.31 56.00 L136.08 60.00 L139.34 62.00 L143.00 63.21 L149.00 63.64 L181.00 63.56 L182.00 62.85 L183.24 60.00 L186.39 52.00 L186.00 51.21 L158.00 50.89 L153.00 50.15 L151.82 49.00 L151.28 47.00 L153.30 41.00 L154.00 40.28 L155.00 40.17 L187.07 40.00 L188.14 39.00 L191.97 30.00 L192.00 28.74 L191.00 28.31 L160.00 28.28 L159.45 28.00 L159.14 27.00 L160.71 23.00 L162.16 21.00 L164.00 19.54 L168.00 18.37 L199.00 17.89 L200.22 16.00 L204.21 6.00 L203.00 5.25 L197.00 5.24 L169.00 5.23Z M229.00 17.87 L226.00 18.67 L222.00 20.70 L219.62 23.00 L216.66 28.00 L212.54 38.00 L211.02 44.00 L211.59 48.00 L214.00 50.29 L217.00 51.17 L226.00 51.22 L229.00 51.11 L232.00 50.25 L234.79 49.00 L237.00 47.30 L240.47 42.00 L246.13 27.00 L246.22 22.00 L244.00 19.20 L241.00 18.10 L237.00 17.60Z M96.00 18.42 L93.88 22.00 L90.00 32.07 L102.00 32.51 L110.00 32.47 L112.00 32.04 L114.31 31.00 L117.00 28.79 L118.24 27.00 L119.26 24.00 L119.35 22.00 L118.55 20.00 L116.00 18.49Z M263.00 49.84 L261.00 50.60 L258.61 53.00 L256.79 59.00 L256.71 60.00 L257.60 62.00 L259.00 63.33 L261.00 63.96 L267.00 64.08 L270.00 63.33 L272.47 61.00 L274.29 57.00 L274.71 54.00 L274.16 52.00 L273.00 50.70 L271.00 49.77Z");wordmark.append(letterforms);return wordmark;
 }
-// Optical 24px navigation symbols: shared gentle radius, round terminals and
-// consistent stroke. Original vectors, with clear silhouettes at phone scale.
-const navigationShapes={
- radio:["M5 7.5 17.7 3.1","M4.7 7.8h14.6a2.5 2.5 0 0 1 2.5 2.5v7.8a2.5 2.5 0 0 1-2.5 2.5H4.7a2.5 2.5 0 0 1-2.5-2.5v-7.8a2.5 2.5 0 0 1 2.5-2.5Z","M5.8 11.5h12.4","M8.3 14.65a2.05 2.05 0 1 0 .01 4.1 2.05 2.05 0 0 0-.01-4.1Z","M13.3 15.5h4.9m-4.9 2.9h4.9"],
- inbox:["M12 3.45c5.16 0 9.25 3.55 9.25 8.2S17.16 19.8 12 19.8a10.9 10.9 0 0 1-3.17-.46l-5.5 1.3 1.39-4.3a7.42 7.42 0 0 1-1.97-4.7c0-4.65 4.1-8.19 9.25-8.19Z","M7.4 12h1.2m2.1 0H13m2.1 0h1.5"],
- archive:["M4.3 6.5h15.4A2.3 2.3 0 0 1 22 8.8v9.05a2.3 2.3 0 0 1-2.3 2.3H4.3a2.3 2.3 0 0 1-2.3-2.3V8.8a2.3 2.3 0 0 1 2.3-2.3Z","M6 3.9h12","M7.3 10a2.35 2.35 0 1 0 .01 4.7 2.35 2.35 0 0 0-.01-4.7Zm9.4 0a2.35 2.35 0 1 0 .01 4.7 2.35 2.35 0 0 0-.01-4.7Z","M9.65 12.35h4.7M5.7 20.1l1.7-3.2h9.2l1.7 3.2"]
-} as const;
-function navGlyph(id:keyof typeof navigationShapes){
-  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");svg.setAttribute("focusable","false");
-  svg.setAttribute("class","freq-tab-symbol");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.7");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");
-  for(const d of navigationShapes[id]){
-    const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",d);svg.append(path);
-  }
-  return svg;
-}
 function setup() {
   installRange("seek","Seek");
   installRange("level","Volume");
@@ -501,11 +484,15 @@ function setup() {
   // (including the R and Q counters), not a substituted typeface or header image.
   ui("logo").replaceChildren(brandMark());
   ui("mark").replaceChildren("FREQ", el("b", "."));
-  for(const id of ["radio","inbox","archive"] as const) ui(id).prepend(navGlyph(id));
-  ui("recent-all").append(icon(ChevronRight,15));
-  const indicator=el("span","","playing-indicator");indicator.setAttribute("aria-hidden","true");
-  for(let i=0;i<3;i++)indicator.append(el("i"));
-  ui("player-status").prepend(indicator);
+  mark("radio", Radio);
+  mark("archive", CassetteTape);
+  mark("inbox", Reply);
+  ui("archive-link").append(icon(ChevronDown, 13));
+  const cassetteGlyph = el("span", "", "home-archive-glyph");
+  cassetteGlyph.setAttribute("aria-hidden", "true");
+  cassetteGlyph.append(icon(CassetteTape, 18));
+  ui("tape").append(cassetteGlyph);
+  mark("invite", UserPlus, 16);
   for (const [id, node] of Object.entries({
     settings: Settings,
     cc: Subtitles,
@@ -597,14 +584,9 @@ function setup() {
       );
     });
 }
-function syncPlayerStatus(){
-  const label=!ep?"No broadcast yet":audio.paused?"Ready to listen":"Now playing";
-  if(ui("player-status-label").textContent!==label)ui("player-status-label").textContent=label;
-}
 function transport() {
   const paused = audio.paused;
   root.classList.toggle("playing", !paused);
-  syncPlayerStatus();
   hardware3D.playing(ui("case"), !paused);
   hardware3D.playing(ui("door"), !paused, () => audio.currentTime);
   button("play").replaceChildren(
@@ -613,7 +595,6 @@ function transport() {
   );
   button("play").ariaLabel = paused ? "Play" : "Pause";
   button("play").setAttribute("aria-pressed",String(!paused));
-
 }
 function skip(delta: number) {
   if (!ep || !loaded) return;
@@ -626,22 +607,21 @@ function update() {
   const p = current(),
     t = Math.min(audio.currentTime, duration()),
     seek = slider("seek");
-  syncPlayerStatus();
   ui("speaker").textContent = p?.name || "Ready to record";
   const art = ui("art");
   const avatar = p?.author ? initial(p.name) : "";
-  // Only the known fictional local sample uses illustrated portraits.
-  const demo=Boolean(!auth&&s?.name==="Family Chaos FM"&&s.members.some(x=>x.name==="Mum")&&s.members.some(x=>x.name==="Dad"));
-  const portrait=demo&&p?.author?(p.name==="Mum"?1:p.name==="Dad"?2:p.author===data.id?3:0):0;
-  const avatarKey=portrait?"fictional-"+portrait:avatar;
-  if (art.dataset.avatar !== avatarKey) {
-    art.dataset.avatar = avatarKey;
-    art.replaceChildren(portrait?demoPortrait(portrait):avatar||icon(AudioLines,20));
+  if (art.dataset.avatar !== avatar) {
+    art.dataset.avatar = avatar;
+    art.replaceChildren(avatar || icon(AudioLines, 20));
     art.setAttribute("aria-hidden", "true");
   }
   ui("details").textContent =
     ep && p
-      ? "Voice " + (ep.parts.indexOf(p) + 1) + " of " + ep.parts.length
+      ? date(ep.day) +
+        " · " +
+        (ep.parts.indexOf(p) + 1) +
+        " of " +
+        ep.parts.length
       : s?.pending
         ? s.pending + " queued"
         : "Share your first update";
@@ -710,45 +690,20 @@ function digits(f: string) {
   ui("scale").style.setProperty("--freq", (+f - 88) * 5 + "%");
   paintRadioAngle(radioDragAngle??dialRotation(+f));
 }
-let recentSignature="";
-function renderRecent(){
-  const list=ui("recent-list"),items=episodes().slice(0,4),stationId=s?.id||"";
-  const sig=JSON.stringify([stationId,s?.name,ep?.id,items.map(e=>[e.id,e.revision,e.day,e.parts.length,e.parts.at(-1)?.end])]);
-  if(sig===recentSignature)return;recentSignature=sig;
-  list.replaceChildren();list.dataset.count=String(items.length);
-  button("recent-all").disabled=!s;
-  if(!items.length){
-    const empty=el("div","","recent-empty");
-    const badge=el("span","","recent-cover");badge.append(icon(CassetteTape,24));
-    const copy=el("div","","recent-empty-copy");copy.append(el("strong","The first cassette"),el("small","Your broadcasts will appear here."));
-    empty.append(badge,copy);list.append(empty);return;
-  }
-  for(const e of items){
-    const selected=e.id===ep?.id;
-    const b=action("",()=>{if(stationId&&s?.id===stationId){if(ep?.id===e.id){window.scrollTo({top:0,behavior:reducedMotion()?"auto":"smooth"});}else select(stationId,e.id);}},undefined,"recent-episode");
-    b.setAttribute("aria-label","Load broadcast "+date(e.day)+" · "+clock(e.parts.at(-1)?.end||0)+" · "+e.parts.length+" voice segments"+(selected?" · selected":""));
-    if(selected)b.setAttribute("aria-current","true");
-    const cover=el("span","","recent-cover");cover.append(icon(CassetteTape,25));cover.setAttribute("aria-hidden","true");
-    const copy=el("span","","recent-copy");copy.append(el("strong",date(e.day)),el("small",e.parts.length+" "+(e.parts.length===1?"segment":"segments")+" · "+clock(e.parts.at(-1)?.end||0)));
-    const end=el("span","","recent-end");end.append(icon(selected?Check:ChevronRight,17));
-    b.append(cover,copy,end);list.append(b);
-  }
-}
 function render(jump?: number) {
   s = data.stations.find((x) => x.id === sid) || data.stations[0];
   owner = s?.owner === data.id;
   ep = episodes().find((e) => e.id === eid) || episodes()[0];
-  ui("station").replaceChildren(el("span",s?.name||"Choose a station","station-hero-name"),icon(ChevronDown,19));
+  ui("profile").textContent = initial(data.name);
+  ui("station").textContent = s ? "PRIVATE STATION" : "CHOOSE STATION";
   ui("station").ariaLabel = s ? "Choose station · " + s.name : "Choose or create a station";
-  ui("profile").textContent=initial(data.name);
-  ui("profile").title="My profile";
   ui("station").title = s ? s.name + " · choose station" : "Choose a station";
   ui("members").replaceChildren(memberGlyph());
   ui("schedule-members").replaceChildren();
   if (s) {
     const count = s.members.length + " member" + (s.members.length === 1 ? "" : "s");
     ui("members").append(el("span", count, "sr-only"));
-    ui("schedule-members").setAttribute("aria-label", count + " in this station · View members");
+    ui("schedule-members").setAttribute("aria-label", count + " in this station");
     // Concept portraits are explicitly illustrative and only used for the
     // known fictional local demo. Real stations retain neutral initials.
     const fictional = !auth && s.name === "Family Chaos FM" &&
@@ -775,32 +730,38 @@ function render(jump?: number) {
       ui("schedule-members").append(face);
     }
   }
-  ui("alarm").replaceChildren(icon(Clock3,15),s?"Daily at "+s.alarm:"No station");
-  ui("alarm").title=s?"Station daily schedule · "+s.zone:"";
-  ui("alarm").setAttribute("aria-label",s?"Daily broadcast at "+s.alarm+" station time":"No station selected");
+  ui("invite").hidden = !owner;
+  ui("alarm").replaceChildren(
+    icon(Clock3, 15),
+    s
+      ? busy()
+        ? "Preparing broadcast…"
+        : "Daily broadcast at " + s.alarm + " · " + s.zone
+      : "No station selected",
+  );
   button("broadcast").hidden = !owner;
   button("broadcast").disabled = busy();
-  const failedBroadcast=s?.episodes[0]?.status==="failed";
-  button("broadcast").textContent=failedBroadcast?"Retry":"Broadcast";
-  button("broadcast").ariaLabel=failedBroadcast?"Retry broadcast":"Broadcast now";
+  button("broadcast").textContent =
+    s?.episodes[0]?.status === "failed" ? "Retry broadcast" : "Broadcast now";
   digits(s?.freq || "");
   ui("lcd-station").textContent = s?.name || "Choose a station";
-  ui("schedule-title").textContent=busy()?"Preparing tonight":"Tonight";
+  ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
   root.dataset.broadcastBusy = String(busy());
-  ui("schedule-caption").textContent=s?"The family show":"Your station";
-  ui("schedule-meta").textContent=s
-    ? busy()?"Mixing your episode"
-    : s.pending?s.pending+" voice "+(s.pending===1?"drop":"drops")+" queued"
-    :"No new voice drops yet"
-    :"Create a station to begin";
-  renderRecent();
+  ui("schedule-meta").textContent = s
+    ? busy() ? "Mixing today’s episode"
+    : s.pending ? s.pending + " recording" + (s.pending === 1 ? "" : "s") + " queued"
+    : "No new recordings queued"
+    : "Create a station to begin";
   ui("tape-name").textContent = ep ? s!.name : "Blank tape";
+  ui("tapefoot").textContent = ep ? clock(duration()) : "—";
   ui("cassette-date").textContent = ep ? date(ep.day) : "No cassette loaded";
-  button("door").ariaLabel=ep?"Browse cassettes · "+s!.name+" · "+date(ep.day):"Browse cassettes";
+  ui("cassette-length").textContent = ep ? clock(duration()) + " • " + ep.parts.length + (ep.parts.length===1?" segment":" segments") : "—";
   button("previous").disabled = button("next").disabled = !ep;
   button("record").disabled = !s;
   button("eject").disabled = !s;
+  button("archive-link").disabled = !s;
   button("door").disabled = !s;
+  button("door").ariaLabel=ep?"Browse cassettes · "+s!.name+" · "+date(ep.day):"Browse cassettes";
   ui("members").ariaLabel = s ? s.members.length + " station members" : "Station members";
   const next = ep ? ep.id + ep.revision : "";
   if (next !== key) {
@@ -1177,7 +1138,7 @@ function panel(title: string, back=false) {
       // Keep the complete actual metadata available to assistive technology.
       tile.setAttribute("aria-label", "Open cassette " + date(e.day) + " · " + s.name + " · " + clock(e.parts.at(-1)?.end || 0) + " · " + e.parts.length + " segments" + (e === ep ? " · loaded" : ""));
       grid.append(tile);
-      hardware3D.attach(tile, "cassette");
+      hardware3D.attach(tile, "archive");
     }
     if (grid.childElementCount) append(grid);
   }

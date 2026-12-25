@@ -37,7 +37,7 @@ test("code-native fallback works without WebGL, reduced motion and narrow screen
   await page.emulateMedia({reducedMotion:"reduce"});await page.setViewportSize({width:320,height:720});await page.goto(origin);
   await expect(page.locator('[data-ui=case]')).toHaveAttribute("data-hardware-renderer","css");
   const tape=page.locator('[data-ui=door]');await expect(tape).toHaveAttribute("data-hardware-renderer","css");
-  const t=(await tape.boundingBox())!;expect(t.width/t.height).toBeCloseTo(411/253,1);
+  const t=(await tape.boundingBox())!;expect(t.width/t.height).toBeCloseTo(411/112,1);
   await expect(page.locator('[data-ui=digits]')).toHaveAttribute("aria-label","98.3");
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
   await page.locator('[data-ui=settings]').click();await expect(page.locator('.frequency-hardware')).toHaveAttribute("data-hardware-renderer","css");

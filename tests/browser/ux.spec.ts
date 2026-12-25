@@ -140,9 +140,13 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await expect(ui(page,'lcd-station')).toHaveText('Fixture Radio',{timeout:15000});
   await expect(ui(page,'root')).toHaveAttribute('data-session','ready');
   await expect(ui(page,'play')).not.toHaveAttribute('aria-pressed','true');
-  await expect(ui(page,'recent-list')).toHaveAttribute('data-count','0');
-  await expect(page.getByText('Your broadcasts will appear here.')).toBeVisible();
-  await expect(ui(page,'player-status-label')).toHaveText('No broadcast yet');
+  await expect(ui(page,'cassette-date')).toHaveText('No cassette loaded');
+  await expect(ui(page,'cassette-length')).toHaveText('—');
+  await expect(ui(page,'speaker')).toHaveText('Ready to record');
+  await ui(page,'archive-link').click();
+  await expect(page.getByText('Your first broadcast will appear here.')).toBeVisible();
+  await expect(page.locator('.archive-tile')).toHaveCount(0);
+  await btn(page,'Close').click();
   await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'My profile',exact:true}).click();
   await btn(page,'Sign out').click();
   await expect(page.getByRole('heading',{name:'Sign out',exact:true})).toBeVisible();
@@ -293,38 +297,36 @@ test('intro skip persists and reduced-motion mode does not animate logo or story
 });
 
 
-test('overview uses real recent broadcasts, miniature live cassette, glass navigation and private access',async({page})=>{
+test('approved black radio layout has full physical cassette, separate transport, flat tabs and real archive',async({page})=>{
   test.setTimeout(50000);
   await page.goto(origin);
   await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:25000});
-  await expect(ui(page,'station')).toContainText('Family Chaos FM');
-  await expect(ui(page,'recent-list')).toHaveAttribute('data-count','1');
-  await expect(ui(page,'recent-list').locator('.recent-episode[aria-current=true]')).toHaveCount(1);
-  await expect(ui(page,'profile')).toHaveAccessibleName('My profile');
-  const deck=ui(page,'listening-deck'),door=ui(page,'door');
-  await expect(deck.locator('[data-ui=door]')).toBeVisible();
-  await expect(deck.locator('[data-ui=player]')).toBeVisible();
+  await expect(ui(page,'lcd-station')).toHaveText('Family Chaos FM');
+  await expect(ui(page,'station')).toHaveText('PRIVATE STATION');
+  await expect(ui(page,'profile')).toHaveAccessibleName('Profile');
+  const door=ui(page,'door'),deck=ui(page,'player');
+  await expect(ui(page,'cassette-card').locator('[data-ui=door]')).toBeVisible();
+  await expect(deck).toBeVisible();await expect(deck.locator('[data-ui=door]')).toHaveCount(0);
+  await expect(ui(page,'station-hero')).toHaveCount(0);
+  await expect(ui(page,'recent-list')).toHaveCount(0);
+  await expect(ui(page,'deck-play')).toHaveCount(0);
   await expect(door).toHaveAttribute('data-hardware-renderer','webgl');
   const cassette=(await door.boundingBox())!;
-  expect(cassette.width).toBeLessThan(90);expect(cassette.width/cassette.height).toBeCloseTo(411/253,1);
+  expect(cassette.width).toBeGreaterThan(280);expect(cassette.width/cassette.height).toBeCloseTo(411/112,1);
   const stats=await door.locator('canvas').evaluate(c=>({triangles:Number(c.dataset.triangles),draws:Number(c.dataset.drawCalls)}));
-  expect(stats.triangles).toBeGreaterThan(1000);expect(stats.triangles).toBeLessThan(100000);expect(stats.draws).toBeLessThan(150);console.log('Miniature cassette mesh budget',stats);
-  await expect(ui(page,'deck-play')).toHaveCount(0);
-  await expect(ui(page,'player-status-label')).toHaveText('Ready to listen');
-  await expect(page.locator('.playing-indicator i').first()).toHaveCSS('animation-name','none');
+  expect(stats.triangles).toBeGreaterThan(1000);expect(stats.triangles).toBeLessThan(100000);expect(stats.draws).toBeLessThan(150);
+  console.log('Approved full-width cassette mesh budget',stats);
+  await expect(ui(page,'cassette-length')).toContainText('2 segments');
   await ui(page,'play').click();await expect(ui(page,'play')).toHaveAttribute('aria-pressed','true');
-  await expect(ui(page,'player-status-label')).toHaveText('Now playing');
-  await expect(page.locator('.playing-indicator i').first()).toHaveCSS('animation-name','freq-on-air');
   await expect(ui(page,'elapsed')).not.toHaveText('0:00');
   await expect.poll(async()=>Number(await door.locator('canvas').getAttribute('data-reel'))).toBeGreaterThan(.15);
   await ui(page,'play').click();await expect(ui(page,'play')).toHaveAttribute('aria-pressed','false');
-  await expect(page.locator('.playing-indicator i').first()).toHaveCSS('animation-name','none');
   await ui(page,'next').click();await expect(ui(page,'speaker')).toHaveText('Dad');
   await ui(page,'previous').click();await expect(ui(page,'speaker')).toHaveText('Mum');
   await ui(page,'level').fill('40');await expect(ui(page,'level')).toHaveValue('40');
   await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('0');
   await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('75');
-  await capture(page,'C01-overview-390');
+  await capture(page,'C01-approved-radio-390');
   await page.setViewportSize({width:320,height:720});
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBe(0);
   const layout=await page.evaluate(()=>{
@@ -333,39 +335,25 @@ test('overview uses real recent broadcasts, miniature live cassette, glass navig
   });
   for(let i=0;i<layout.length-1;i++)expect(layout[i][1]).toBeLessThanOrEqual(layout[i+1][0]+0.5);
   await expect(ui(page,'level')).toBeVisible();
-  await capture(page,'C02-overview-320');
-  await expect(ui(page,'nav').locator('svg.freq-tab-symbol')).toHaveCount(3);
-  expect(await ui(page,'nav').evaluate(n=>getComputedStyle(n,'::before').transitionDuration)).toBe('0.31s');
-  expect(await ui(page,'nav').evaluate(n=>getComputedStyle(n).backdropFilter)).toContain('blur(18px)');
-  // Floating navigation must never make the scrollable last episode unreachable.
-  const recent=ui(page,'recent-list').locator('.recent-episode').first();
-  await recent.evaluate(n=>n.scrollIntoView({block:'end',behavior:'instant'}));
-  const navTop=(await ui(page,'nav').boundingBox())!.y;
-  const recentBox=(await recent.boundingBox())!;
-  expect(recentBox.y+recentBox.height).toBeLessThan(navTop+1);
-
-  await ui(page,'eject').click();
+  await capture(page,'C02-approved-radio-320');
+  await expect(ui(page,'nav').locator('svg')).toHaveCount(3);
+  await expect(ui(page,'nav')).toHaveCSS('backdrop-filter','none');
+  await expect(ui(page,'nav')).toHaveCSS('border-radius','0px');
+  await ui(page,'archive-link').click();
   await expect(page.getByRole('heading',{name:'Cassette archive'})).toBeVisible();
   await expect(ui(page,'archive')).toHaveAttribute('aria-current','page');
   const full=page.locator('.archive-tile').first();await expect(full).toHaveAttribute('data-hardware-renderer','webgl');
-  const bounds=(await full.boundingBox())!;expect(bounds.width/bounds.height).toBeCloseTo(411/253,1);
+  const bounds=(await full.boundingBox())!;expect(bounds.width/bounds.height).toBeCloseTo(411/112,1);
   await expect(ui(page,'main')).toBeHidden();
-  await expect.poll(()=>ui(page,'root').evaluate(n=>n.style.getPropertyValue('--nav-index'))).toBe('2');
-  await expect.poll(()=>ui(page,'nav').evaluate(n=>new DOMMatrixReadOnly(getComputedStyle(n,'::before').transform).m41)).toBeGreaterThan(100);
-
   await capture(page,'C03-archive-tab-320');
-  await ui(page,'inbox').click();
-  await expect(ui(page,'inbox')).toHaveAttribute('aria-current','page');
-  expect(await ui(page,'root').evaluate(n=>n.style.getPropertyValue('--nav-index'))).toBe('1');
+  await ui(page,'inbox').click();await expect(ui(page,'inbox')).toHaveAttribute('aria-current','page');
   await capture(page,'C04-replies-tab-320');
-  await ui(page,'radio').click();
-  await expect(ui(page,'radio')).toHaveAttribute('aria-current','page');
+  await ui(page,'radio').click();await expect(ui(page,'radio')).toHaveAttribute('aria-current','page');
   await expect(deck).toBeVisible();
   await ui(page,'profile').click();await expect(page.getByRole('heading',{name:'Profile'})).toBeVisible();await page.keyboard.press('Escape');
   await ui(page,'members').click();
   await expect(btn(page,'Invite family')).toBeVisible();await expect(page.locator('dialog').getByRole('button',{name:'My profile',exact:true})).toBeVisible();await page.keyboard.press('Escape');
 });
-
 
 test('incomplete hosted configuration never downgrades to seeded demo',async({page})=>{
   let accounts=0;

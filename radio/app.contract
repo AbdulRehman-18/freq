@@ -10,30 +10,26 @@ component App:
         text "Connecting…" data-ui="boot-status"
       Header()
       column data-ui="main":
-        column data-ui="station-hero":
-          text "Private station" data-ui="station-kicker"
-          button "Choose station" data-ui="station" aria-label="Choose station" data-panel="Stations"
         RadioFace()
         Tonight()
-        column data-ui="listening-deck":
-          Player()
-        column data-ui="recent":
-          row data-ui="section-head":
-            text "Recent broadcasts" data-ui="recent-heading"
-            button "See all" data-ui="recent-all" aria-label="See all broadcasts" data-panel="Cassettes"
-          row data-ui="recent-list"
+        Cassette()
+        Player()
+        Broadcast()
         column data-ui="transcript":
           text "" data-ui="words"
+        row data-ui="account":
+          button "Invite family" data-ui="invite" aria-label="Invite family" data-panel="Invite family"
+          button "?" data-ui="profile" aria-label="Profile" data-panel="Profile"
 
 component Header:
   view:
     row data-ui="header":
       row data-ui="head-content":
         button "FREQ." data-ui="logo" aria-label="FREQ. Radio" data-panel=""
+        button "PRIVATE STATION" data-ui="station" aria-label="Choose station" data-panel="Stations"
         row data-ui="group":
           button "Members" data-ui="members" aria-label="Station members" data-panel="Members"
           button "Settings" data-ui="settings" aria-label="Station settings" data-panel="Station settings"
-          button "Profile" data-ui="profile" aria-label="My profile" data-panel="Profile"
       row data-ui="nav":
         button "Radio" data-ui="radio" data-panel="" aria-current="page"
         button "Replies" data-ui="inbox" data-panel="Inbox"
@@ -66,42 +62,36 @@ component RadioFace:
 
 component Tonight:
   view:
-    column data-ui="schedule-card":
-      row data-ui="schedule-heading":
-        text "Tonight" data-ui="schedule-title"
-        text "Daily broadcast" data-ui="alarm"
-      row data-ui="schedule-surface":
-        button "Members" data-ui="schedule-members" aria-label="View station members" data-panel="Members"
-        column data-ui="schedule-copy":
-          text "The family show" data-ui="schedule-caption"
-          text "Loading station…" data-ui="schedule-meta"
-        button "Broadcast now" data-ui="broadcast"
+    row data-ui="schedule-card":
+      text "Tonight's broadcast" data-ui="schedule-title"
+      row data-ui="schedule-members"
 
 component Cassette:
   view:
     column data-ui="cassette-card":
       button data-ui="door" aria-label="Browse cassettes" data-panel="Cassettes":
-        column data-ui="cassette-plate":
-          text "FREQ. • SIDE A" data-ui="cassette-imprint"
-          text "Blank tape" data-ui="tape-name"
-          text "No cassette loaded" data-ui="cassette-date"
+        text "CASSETTE ARCHIVE" data-ui="cassette-plate"
         column data-ui="tape":
+          row data-ui="label":
+            text "A"
+            text "Blank tape" data-ui="tape-name"
+            text "FM"
           row data-ui="window":
             text "" data-ui="reel"
             text "" data-ui="spool"
             text "" data-ui="reel"
           text "TYPE I • NORMAL" data-ui="tapefoot"
+      row data-ui="cassette-meta":
+        text "No cassette loaded" data-ui="cassette-date"
+        text "–:––" data-ui="cassette-length"
+        button "Archive" data-ui="archive-link" aria-label="Browse cassette archive" data-panel="Cassettes"
 
 component Player:
   view:
     column data-ui="player":
       row data-ui="now":
-        row data-ui="player-cover":
-          Cassette()
-          text "" data-ui="art"
+        text "" data-ui="art"
         column data-ui="speaker-copy":
-          row data-ui="player-status":
-            text "Loading" data-ui="player-status-label"
           text "Ready" data-ui="speaker"
           text "Connecting…" data-ui="details"
       row data-ui="actions":
@@ -120,3 +110,11 @@ component Player:
           row data-ui="gain":
             button "Mute" data-ui="mute" aria-label="Mute or restore"
             row data-ui="level-slot"
+
+component Broadcast:
+  view:
+    column data-ui="broadcast-controls":
+      text "Daily broadcast" data-ui="alarm"
+      row data-ui="schedule":
+        text "Loading station…" data-ui="schedule-meta"
+        button "Broadcast now" data-ui="broadcast"

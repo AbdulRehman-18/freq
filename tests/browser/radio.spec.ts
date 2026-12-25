@@ -53,8 +53,11 @@ test("two listeners exchange a recording and a private reply", async ({
   await record(other);
   await click(page, "broadcast");
   await expect(ui(page, "speaker")).toHaveText("Alex", { timeout: 15000 });
-  await expect(ui(page,"recent-list").locator(".recent-episode")).toHaveCount(2);
-  await expect(ui(page,"recent-list").locator(".recent-episode[aria-current=true]")).toHaveCount(1);
+  await expect(ui(page,"cassette-length")).toContainText("1 segment");
+  await click(page,"archive-link");
+  await expect(page.locator(".archive-tile")).toHaveCount(2);
+  await expect(page.locator(".archive-tile.archive-current")).toHaveCount(1);
+  await btn(page,"Close");
   await click(page, "play");
   await expect(ui(page, "play")).toHaveText("PAUSE");
   await record(page, true);
