@@ -142,7 +142,7 @@ samples/       Fictional local demo voice recordings
 dist/          Reviewed Exact static release consumed by the Docker runtime
 ```
 
-Local data, credentials, dependencies, caches, and native build outputs are ignored and remain outside the tracked release. The API and worker run as `backend.api:app` and `python -m backend.worker`; root `build.sh` and `dev.sh` remain the normal commands. See [frontend lifecycle](docs/FRONTEND-UX.md) and [Render runbook](docs/RENDER.md).
+Local data, credentials, dependencies, caches, and native build outputs are ignored and remain outside the tracked release. The API and worker run as `backend.api:app` and `python -m backend.worker`; root `build.sh` and `dev.sh` remain the normal commands. See [application flow and system design](docs/system-design.md), [frontend lifecycle](docs/FRONTEND-UX.md) and [Render runbook](docs/RENDER.md).
 
 No React or Next.js runtime is used, and there is no separate mobile-project copy.
 

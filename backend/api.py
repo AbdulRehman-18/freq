@@ -299,19 +299,25 @@ def convert(data, encode=False):
         conversion_slots.release()
 
 
-def station(q, u, name, freq, zone, alarm, lang):
-    s = uid()
-    q(
-        "insert into stations values (:s,:u,:n,:f,:z,:a,:l)",
-        s=s,
-        u=u,
-        n=name,
-        f=freq,
-        z=zone,
-        a=alarm,
-        l=lang,
+def visible_name(value, message):
+    value = value.strip()
+    check(bool(value) and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value), message, 422)
+    return value
+
+
+def station(q, u, name, freq, zone, alarm, lang, request_id=None):
+    # Idempotent creation, scoped to owner. First successful request wins;
+    # a lost response cannot create another station or mutate the first.
+    s = digest(u + ":station:" + str(request_id))[:32] if request_id else uid()
+    inserted = q(
+        "insert into stations values (:s,:u,:n,:f,:z,:a,:l) on conflict do nothing returning id",
+        s=s, u=u, n=name, f=freq, z=zone, a=alarm, l=lang,
     )
-    q("insert into members values (:s,:u)", s=s, u=u)
+    if inserted:
+        q("insert into members values (:s,:u)", s=s, u=u)
+    else:
+        check(q("select id from stations where id=:s and owner=:u", s=s, u=u),
+              "Station creation conflict", 409)
     return s
 
 
@@ -420,7 +426,7 @@ def state(u=User):
                 s=sid,
             )
             s["drops"] = q(
-                "select id,episode,created from drops where station=:s and author=:u order by created desc",
+                "select id,episode,created,consent from drops where station=:s and author=:u order by created desc",
                 s=sid,
                 u=u,
             )
@@ -464,6 +470,7 @@ def inbox(u=User):
 
 @app.post("/profile")
 def profile(name: str = Form(min_length=1, max_length=32), u=User):
+    name = visible_name(name, "Enter a valid display name")
     with transaction() as q:
         q("update profiles set name=:n where id=:u", n=name, u=u)
 
@@ -474,6 +481,7 @@ class Settings(BaseModel):
     zone: str = Field(min_length=1,max_length=64)
     alarm: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     lang: str = Field(min_length=1,max_length=8)
+    request_id: UUID | None = None
 
 
 @app.post("/stations")
@@ -485,13 +493,15 @@ def settings(data: Settings, sid: str = "", u=User):
         raise HTTPException(422, "Unknown time zone")
     check(data.lang in langs, "Invalid language", 422)
     f = f"{data.freq:.1f}"
+    name = visible_name(data.name, "Enter a valid station name")
     with transaction() as q:
         if not sid:
-            return station(q, u, data.name, f, data.zone, data.alarm, data.lang)
+            return station(q, u, name, f, data.zone, data.alarm, data.lang, data.request_id)
+        lock_station(q, sid)
         member(q, sid, u, True)
         q(
             "update stations set name=:n,freq=:f,zone=:z,alarm=:a,lang=:l where id=:s",
-            n=data.name,
+            n=name,
             f=f,
             z=data.zone,
             a=data.alarm,
@@ -526,26 +536,21 @@ def revoke(s: str, k: str, u=User):
 
 @app.post("/invites/redeem")
 def redeem(token: str = Form(min_length=16, max_length=128), u=User):
+    k = digest(token)
     with transaction() as q:
-        candidates=q("select station from invites where token=:k", k=digest(token))
+        candidates = q("select station from invites where token=:k",k=k)
         check(candidates,"Invitation expired or revoked")
-        lock_station(q,candidates[0]["station"])
-        row = q(
-            "update invites set remaining=remaining-1 where token=:k and remaining>0 and expires>:t returning station",
-            k=digest(token),
-            t=int(time.time()),
-        )
-        check(row, "Invitation expired or revoked")
-        s = row[0]["station"]
-        if not q(
-            "insert into members values (:s,:u) on conflict do nothing returning person",
-            s=s,
-            u=u,
-        ):
-            q(
-                "update invites set remaining=remaining+1 where token=:k",
-                k=digest(token),
-            )
+        s = candidates[0]["station"]
+        lock_station(q,s)
+        # Re-read under station lock so expiry/revocation cannot race join.
+        valid = q("select remaining from invites where token=:k and station=:s and expires>:t",
+                  k=k,s=s,t=int(time.time()))
+        check(valid, "Invitation expired or revoked")
+        if q("select 1 from members where station=:s and person=:u",s=s,u=u):
+            return s  # a valid exhausted invite can be retried by its existing member
+        row = q("update invites set remaining=remaining-1 where token=:k and remaining>0 and expires>:t returning station",k=k,t=int(time.time()))
+        check(row,"Invitation has no remaining uses")
+        q("insert into members values (:s,:u) on conflict do nothing",s=s,u=u)
         return s
 
 
@@ -562,15 +567,16 @@ def remove(q, d):
     purge(q, d["original"], d["audio"])
     q("delete from drops where id=:d", d=d["id"])
     if e := d["episode"]:
-        for row in q("select audio from episodes where id=:e", e=e):
-            purge(q, row["audio"])
-        if q("select id from drops where episode=:e", e=e):
-            q(
-                "update episodes set status='queued',attempts=0,lease=0,revision=revision+1,audio=null,manifest='[]' where id=:e",
-                e=e,
-            )
-        else:
-            q("delete from episodes where id=:e", e=e)
+        invalidate_episode(q,e)
+
+
+def invalidate_episode(q,e):
+    for row in q("select audio from episodes where id=:e", e=e):
+        purge(q, row["audio"])
+    if q("select id from drops where episode=:e", e=e):
+        q("update episodes set status='queued',attempts=0,lease=0,revision=revision+1,audio=null,manifest='[]' where id=:e",e=e)
+    else:
+        q("delete from episodes where id=:e",e=e)
 
 
 def clean():
@@ -598,19 +604,65 @@ def delete(d: str, u=User):
     clean()
 
 
-@app.delete("/stations/{s}/members/{p}")
-def kick(s: str, p: str, u=User):
+@app.post("/drops/{d}/withdraw-consent")
+def withdraw_consent(d: str, u=User):
     with transaction() as q:
-        member(q, s, u, True)
-        lock_station(q, s)
-        check(p != u)
-        q("delete from members where station=:s and person=:p", s=s, p=p)
-        # A removed member may know older multi-use invitation URLs.
-        q("delete from invites where station=:s",s=s)
-        for reply in q("delete from replies where sender=:p and source in (select id from drops where station=:s) returning audio", s=s, p=p):
-            purge(q, reply["audio"])
-        for d in q("select * from drops where station=:s and author=:p", s=s, p=p):
-            remove(q, d)
+        rows=q("select station from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+        lock_station(q,rows[0]["station"])
+        rows=q("select * from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+        row=rows[0]
+        member(q,row["station"],u)
+        if row["consent"]:
+            q("update drops set consent=0,captions='{}' where id=:d",d=d)
+            if row["episode"]:
+                invalidate_episode(q,row["episode"])
+    clean()
+
+
+@app.delete("/replies/{r}")
+def delete_reply(r: str,u=User):
+    with transaction() as q:
+        rows=q("select d.station from replies r join drops d on d.id=r.source where r.id=:r and r.sender=:u",r=r,u=u)
+        check(rows)
+        lock_station(q,rows[0]["station"])
+        member(q,rows[0]["station"],u)
+        deleted=q("delete from replies where id=:r and sender=:u returning audio",r=r,u=u)
+        check(deleted)
+        purge(q,deleted[0]["audio"])
+    clean()
+
+
+def remove_member(q,s,p):
+    # The target must actually be a member. A stale/repeated Remove cannot
+    # silently revoke newly-created invites for unrelated listeners.
+    check(q("delete from members where station=:s and person=:p returning person",s=s,p=p),
+          "Member no longer belongs to this station",404)
+    q("delete from invites where station=:s",s=s)
+    for reply in q("delete from replies where sender=:p and source in (select id from drops where station=:s) returning audio",s=s,p=p):
+        purge(q,reply["audio"])
+    for d in q("select * from drops where station=:s and author=:p",s=s,p=p):
+        remove(q,d)
+
+
+@app.delete("/stations/{s}/members/{p}")
+def kick(s: str,p: str,u=User):
+    with transaction() as q:
+        lock_station(q,s)
+        member(q,s,u,True)
+        check(p!=u,"The host cannot remove themselves",409)
+        remove_member(q,s,p)
+    clean()
+
+
+@app.delete("/stations/{s}/membership")
+def leave(s: str,u=User):
+    with transaction() as q:
+        lock_station(q,s)
+        station_row=member(q,s,u)
+        check(station_row["owner"]!=u,"The host cannot leave their own station",409)
+        remove_member(q,s,u)
     clean()
 
 
@@ -737,41 +789,39 @@ def upload(
     return key
 
 
-def queue(q, s, manual=False):
-    now = datetime.now(ZoneInfo(s["zone"]))
-    if not manual and now.strftime("%H:%M") < s["alarm"]:
-        return
-    sid = s["id"]
-    lock_station(q, sid)
-    day = str(now.date())
-    rows = q(
-        "select id,status from episodes where station=:s and day=:day", s=sid, day=day
-    )
+def due_broadcast(station_row, manual=False, now=None):
+    zone=ZoneInfo(station_row["zone"])
+    now=datetime.now(zone) if now is None else now.astimezone(zone)
+    today=now.date()
+    if manual:
+        return str(today),now.timestamp()
+    alarm=datetime.strptime(station_row["alarm"],"%H:%M").time()
+    due=datetime.combine(today,alarm,tzinfo=zone)
+    if now.timestamp()<due.timestamp():
+        due=datetime.combine(today-timedelta(days=1),alarm,tzinfo=zone)
+    return str(due.date()),due.timestamp()
+
+
+def queue(q,s,manual=False,now=None):
+    sid=s["id"]
+    lock_station(q,sid)
+    # Read schedule after the lock; a concurrent settings edit cannot queue
+    # against stale timezone or alarm values.
+    rows=q("select * from stations where id=:s",s=sid)
+    if not rows:return
+    day,cutoff=due_broadcast(rows[0],manual,now)
+    rows=q("select id,status from episodes where station=:s and day=:day",s=sid,day=day)
     if rows:
-        if manual and rows[0]["status"] == "failed":
-            q(
-                "update episodes set attempts=0,status='queued',lease=0,revision=revision+1 where id=:e",
-                e=rows[0]["id"],
-            )
+        if manual and rows[0]["status"]=="failed":
+            q("update episodes set attempts=0,status='queued',lease=0,revision=revision+1 where id=:e",e=rows[0]["id"])
         return rows[0]["id"]
-    if not q("select id from drops where station=:s and episode is null", s=sid):
+    if not q("select id from drops where station=:s and episode is null and created<=:cutoff limit 1",s=sid,cutoff=cutoff):
         return
-    e = uid()
-    if q(
-        "insert into episodes values (:e,:s,:day,'queued',null,'[]',0,0,1,0,0,0) on conflict do nothing returning id",
-        e=e,
-        s=sid,
-        day=day,
-    ):
-        q(
-            "update drops set episode=:e where id in (select id from drops where station=:s and episode is null order by created,id limit :n)",
-            s=sid,
-            e=e,n=MAX_EPISODE_CLIPS,
-        )
+    e=uid()
+    if q("insert into episodes values (:e,:s,:day,'queued',null,'[]',0,0,1,0,0,0) on conflict do nothing returning id",e=e,s=sid,day=day):
+        q("update drops set episode=:e where id in (select id from drops where station=:s and episode is null and created<=:cutoff order by created,id limit :n)",s=sid,e=e,cutoff=cutoff,n=MAX_EPISODE_CLIPS)
         return e
-    return q("select id from episodes where station=:s and day=:day", s=sid, day=day)[
-        0
-    ]["id"]
+    return q("select id from episodes where station=:s and day=:day",s=sid,day=day)[0]["id"]
 
 
 @app.post("/stations/{s}/episodes")
@@ -835,7 +885,7 @@ def media(key: str, u=User):
 
 @app.get("/config")
 def config():
-    return {"url": url, "key": public_key}
+    return {"mode":"hosted" if hosted else "demo","url":url,"key":public_key,"ai_configured":bool(os.getenv("SARVAM_API_KEY"))}
 
 
 dist = Path(os.getenv("DIST_DIR", str(PROJECT_ROOT / "dist")))

@@ -46,6 +46,7 @@ test('first paint does not reveal disconnected/private radio; ready demo restore
   await expect(ui(page,'root')).toHaveAttribute('data-session','ready');
   await expect(ui(page,'session-shell')).toBeHidden();
   await capture(page,'02-home-390');
+  await captureSizes(page,'02-home');
   await page.setViewportSize({width:1440,height:900});await capture(page,'03-home-1440');
 });
 
@@ -60,7 +61,7 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
     // Only local fixture API and mocked auth transport. No actual OTP/email or
     // external account, no real credentials or model requests.
     if(url.origin!==origin)return route.abort();
-    if(url.pathname==='/config')return route.fulfill({json:{url:origin,key:'sb_publishable_fixture'}});
+    if(url.pathname==='/config')return route.fulfill({json:{mode:'hosted',url:origin,key:'sb_publishable_fixture',ai_configured:false}});
     if(url.pathname==='/auth/v1/otp'){
       otpCalls++;
       return otpCalls===1?route.fulfill({status:429,json:{code:'over_email_send_rate_limit',msg:'Fixture rate limit'}}):route.fulfill({status:200,json:{}});
@@ -139,7 +140,10 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await expect(ui(page,'lcd-station')).toHaveText('Fixture Radio',{timeout:15000});
   await expect(ui(page,'root')).toHaveAttribute('data-session','ready');
   await expect(ui(page,'play')).not.toHaveAttribute('aria-pressed','true');
-  await ui(page,'profile').click();
+  await expect(ui(page,'recent-list')).toHaveAttribute('data-count','0');
+  await expect(page.getByText('Your broadcasts will appear here.')).toBeVisible();
+  await expect(ui(page,'player-status-label')).toHaveText('No broadcast yet');
+  await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'My profile',exact:true}).click();
   await btn(page,'Sign out').click();
   await expect(page.getByRole('heading',{name:'Sign out',exact:true})).toBeVisible();
   await capture(page,'10-sign-out-390');
@@ -156,7 +160,7 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
 test('actual local station invitation, modal drag, back and reduced motion',async({browser,page})=>{
   test.setTimeout(60000);
   await page.goto(origin);await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:25000});
-  await ui(page,'invite').click();await capture(page,'A09-invite-390');await captureSizes(page,'B06-invite');await btn(page,'Create invite link').click();
+  await ui(page,'members').click();await btn(page,'Invite family').click();await capture(page,'A09-invite-390');await captureSizes(page,'B06-invite');await btn(page,'Create invite link').click();
   const invite=await page.getByLabel('Private invite link').inputValue();
   await btn(page,'Close').click();await expect(page.locator('dialog[open]')).toBeHidden();
   const friend=await browser.newPage({viewport:{width:320,height:720},timezoneId:"UTC"});
@@ -185,14 +189,14 @@ test('actual local station invitation, modal drag, back and reduced motion',asyn
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2+155,{steps:9});await page.mouse.up();
   await expect(page.locator('dialog[open]')).toBeHidden({timeout:5000});
-  await ui(page,'profile').click();await capture(page,'14-profile-390');await captureSizes(page,'B07-profile');
+  await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'My profile',exact:true}).click();await capture(page,'14-profile-390');await captureSizes(page,'B07-profile');
   await btn(page,'Quick guide').click();
   await expect(page.getByRole('heading',{name:'The little things.',exact:true})).toBeVisible();
   await expect(ui(page,'main')).toBeHidden();
   await btn(page,'Close').click();
   await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:10000});
   await expect(ui(page,'root')).toHaveAttribute('data-session','ready');
-  await ui(page,'profile').click();await btn(page,'Sign out').click();await btn(page,'Sign out').click();
+  await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'My profile',exact:true}).click();await btn(page,'Sign out').click();await btn(page,'Sign out').click();
   await expect(page.getByRole('heading',{name:'Tune into something closer.'})).toBeVisible();
   await expect(ui(page,'main')).toBeHidden();
   await btn(page,'Start demo').click();await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:25000});
@@ -227,7 +231,7 @@ test('new hosted invitation remains prefilled and only redeems after listener ap
   await page.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
     if(u.origin!==origin)return route.abort();
-    if(u.pathname==='/config')return route.fulfill({json:{url:origin,key:'sb_publishable_fixture'}});
+    if(u.pathname==='/config')return route.fulfill({json:{mode:'hosted',url:origin,key:'sb_publishable_fixture',ai_configured:false}});
     if(u.pathname==='/auth/v1/otp')return route.fulfill({json:{}});
     if(u.pathname==='/auth/v1/verify')return route.fulfill({json:auth});
     if(u.pathname==='/state'){
@@ -255,6 +259,16 @@ test('new hosted invitation remains prefilled and only redeems after listener ap
   await btn(page,'Join station').click();await expect(page.getByRole('heading',{name:'You’re tuned in.'})).toBeVisible();
   await btn(page,'Go to my station').click();await expect(ui(page,'lcd-station')).toHaveText('Fixture Family FM');
   expect(redeemed).toBe(1);
+  // A returning hosted account opens the invitation as a fresh document,
+  // retaining the existing browser session (as with an external link).
+  await page.goto("about:blank");
+  await page.goto(origin+'/#invite='+code);
+  await expect(page.getByRole('heading',{name:'Join the family.'})).toBeVisible({timeout:15000});
+  expect(redeemed).toBe(1);
+  await btn(page,'Back').click();
+  await expect(ui(page,'lcd-station')).toHaveText('Fixture Family FM');
+  expect(redeemed).toBe(1);
+  expect(await page.evaluate(()=>localStorage.getItem('invite'))).toBeNull();
 });
 
 test('intro skip persists and reduced-motion mode does not animate logo or story cards',async({page})=>{
@@ -264,7 +278,7 @@ test('intro skip persists and reduced-motion mode does not animate logo or story
   await page.route('**/*',async route=>{
     const u=new URL(route.request().url());
     if(u.origin!==origin)return route.abort();
-    if(u.pathname==='/config')return route.fulfill({json:{url:origin,key:'sb_publishable_fixture'}});
+    if(u.pathname==='/config')return route.fulfill({json:{mode:'hosted',url:origin,key:'sb_publishable_fixture',ai_configured:false}});
     if(u.pathname==='/auth/v1/otp'){otp++;return route.fulfill({json:{}});}
     return route.continue();
   });
@@ -276,4 +290,90 @@ test('intro skip persists and reduced-motion mode does not animate logo or story
   await page.reload();
   await expect(page.getByRole('heading',{name:'On the same frequency.'})).toBeVisible({timeout:15000});
   expect(otp).toBe(0);
+});
+
+
+test('overview uses real recent broadcasts, miniature live cassette, glass navigation and private access',async({page})=>{
+  test.setTimeout(50000);
+  await page.goto(origin);
+  await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:25000});
+  await expect(ui(page,'station')).toContainText('Family Chaos FM');
+  await expect(ui(page,'recent-list')).toHaveAttribute('data-count','1');
+  await expect(ui(page,'recent-list').locator('.recent-episode[aria-current=true]')).toHaveCount(1);
+  await expect(ui(page,'profile')).toHaveAccessibleName('My profile');
+  const deck=ui(page,'listening-deck'),door=ui(page,'door');
+  await expect(deck.locator('[data-ui=door]')).toBeVisible();
+  await expect(deck.locator('[data-ui=player]')).toBeVisible();
+  await expect(door).toHaveAttribute('data-hardware-renderer','webgl');
+  const cassette=(await door.boundingBox())!;
+  expect(cassette.width).toBeLessThan(90);expect(cassette.width/cassette.height).toBeCloseTo(411/253,1);
+  const stats=await door.locator('canvas').evaluate(c=>({triangles:Number(c.dataset.triangles),draws:Number(c.dataset.drawCalls)}));
+  expect(stats.triangles).toBeGreaterThan(1000);expect(stats.triangles).toBeLessThan(100000);expect(stats.draws).toBeLessThan(150);console.log('Miniature cassette mesh budget',stats);
+  await expect(ui(page,'deck-play')).toHaveCount(0);
+  await expect(ui(page,'player-status-label')).toHaveText('Ready to listen');
+  await expect(page.locator('.playing-indicator i').first()).toHaveCSS('animation-name','none');
+  await ui(page,'play').click();await expect(ui(page,'play')).toHaveAttribute('aria-pressed','true');
+  await expect(ui(page,'player-status-label')).toHaveText('Now playing');
+  await expect(page.locator('.playing-indicator i').first()).toHaveCSS('animation-name','freq-on-air');
+  await expect(ui(page,'elapsed')).not.toHaveText('0:00');
+  await expect.poll(async()=>Number(await door.locator('canvas').getAttribute('data-reel'))).toBeGreaterThan(.15);
+  await ui(page,'play').click();await expect(ui(page,'play')).toHaveAttribute('aria-pressed','false');
+  await expect(page.locator('.playing-indicator i').first()).toHaveCSS('animation-name','none');
+  await ui(page,'next').click();await expect(ui(page,'speaker')).toHaveText('Dad');
+  await ui(page,'previous').click();await expect(ui(page,'speaker')).toHaveText('Mum');
+  await ui(page,'level').fill('40');await expect(ui(page,'level')).toHaveValue('40');
+  await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('0');
+  await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('75');
+  await capture(page,'C01-overview-390');
+  await page.setViewportSize({width:320,height:720});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBe(0);
+  const layout=await page.evaluate(()=>{
+    const ids=['previous','next','eject','volume'];
+    return ids.map(id=>{const rect=document.querySelector('[data-ui='+id+']')!.getBoundingClientRect();return [rect.left,rect.right,rect.width];});
+  });
+  for(let i=0;i<layout.length-1;i++)expect(layout[i][1]).toBeLessThanOrEqual(layout[i+1][0]+0.5);
+  await expect(ui(page,'level')).toBeVisible();
+  await capture(page,'C02-overview-320');
+  await expect(ui(page,'nav').locator('svg.freq-tab-symbol')).toHaveCount(3);
+  expect(await ui(page,'nav').evaluate(n=>getComputedStyle(n,'::before').transitionDuration)).toBe('0.31s');
+  expect(await ui(page,'nav').evaluate(n=>getComputedStyle(n).backdropFilter)).toContain('blur(18px)');
+  // Floating navigation must never make the scrollable last episode unreachable.
+  const recent=ui(page,'recent-list').locator('.recent-episode').first();
+  await recent.evaluate(n=>n.scrollIntoView({block:'end',behavior:'instant'}));
+  const navTop=(await ui(page,'nav').boundingBox())!.y;
+  const recentBox=(await recent.boundingBox())!;
+  expect(recentBox.y+recentBox.height).toBeLessThan(navTop+1);
+
+  await ui(page,'eject').click();
+  await expect(page.getByRole('heading',{name:'Cassette archive'})).toBeVisible();
+  await expect(ui(page,'archive')).toHaveAttribute('aria-current','page');
+  const full=page.locator('.archive-tile').first();await expect(full).toHaveAttribute('data-hardware-renderer','webgl');
+  const bounds=(await full.boundingBox())!;expect(bounds.width/bounds.height).toBeCloseTo(411/253,1);
+  await expect(ui(page,'main')).toBeHidden();
+  await expect.poll(()=>ui(page,'root').evaluate(n=>n.style.getPropertyValue('--nav-index'))).toBe('2');
+  await expect.poll(()=>ui(page,'nav').evaluate(n=>new DOMMatrixReadOnly(getComputedStyle(n,'::before').transform).m41)).toBeGreaterThan(100);
+
+  await capture(page,'C03-archive-tab-320');
+  await ui(page,'inbox').click();
+  await expect(ui(page,'inbox')).toHaveAttribute('aria-current','page');
+  expect(await ui(page,'root').evaluate(n=>n.style.getPropertyValue('--nav-index'))).toBe('1');
+  await capture(page,'C04-replies-tab-320');
+  await ui(page,'radio').click();
+  await expect(ui(page,'radio')).toHaveAttribute('aria-current','page');
+  await expect(deck).toBeVisible();
+  await ui(page,'profile').click();await expect(page.getByRole('heading',{name:'Profile'})).toBeVisible();await page.keyboard.press('Escape');
+  await ui(page,'members').click();
+  await expect(btn(page,'Invite family')).toBeVisible();await expect(page.locator('dialog').getByRole('button',{name:'My profile',exact:true})).toBeVisible();await page.keyboard.press('Escape');
+});
+
+
+test('incomplete hosted configuration never downgrades to seeded demo',async({page})=>{
+  let accounts=0;
+  await page.route('**/config',r=>r.fulfill({json:{mode:'hosted',url:'',key:'',ai_configured:false}}));
+  await page.route('**/state',r=>{accounts++;return r.abort();});
+  await page.goto(origin);
+  await expect(page.getByRole('heading',{name:'You’re off the air.'})).toBeVisible({timeout:15000});
+  await expect(ui(page,'main')).toBeHidden();
+  expect(accounts).toBe(0);
+  expect(await page.evaluate(()=>localStorage.getItem('freqToken'))).toBeNull();
 });

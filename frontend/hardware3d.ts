@@ -331,6 +331,54 @@ function cassette(scene:T.Scene,w:number,h:number){
   for(const [x,y] of [[-.463,.389],[.463,.389],[-.463,-.389],[.463,-.389]])screw(scene,w*x,h*y,d(.37),x*y);
   return reels;
 }
+/** A complete compact cassette for the Home instrument. Real stacked
+ * geometry, winding hubs, spokes, tape path and head access recess. The
+ * original archive tile format and upper radio assembly are unchanged. */
+function homeCassette(scene:T.Scene,w:number,h:number){
+  const body=material(0x1d1b18,.25,.68),edge=material(0x4b453d,.48,.46);
+  // Molded plastic two-piece shell with broad rolled corners.
+  profiled(scene,w*.975,h*.965,.115,[[0,.025],[.016,.078],[.041,.114],[.073,.126]],0,0,edge);
+  profiled(scene,w*.946,h*.920,.105,[[0,.10],[.021,.137],[.049,.167],[.073,.181]],0,0,microfinish(body,"smoked"));
+  // Fine molding seam slightly inset; paper print itself has beveled edges.
+  profiled(scene,w*.916,h*.866,.085,[[0,.177],[.010,.184],[.020,.177]],0,0,material(0x141310,.24,.68),false);
+  const print=xyz(w,h,.079,.106,.842,.260);
+  labelPlate(scene,print.w,print.h,.10,print.x,print.y,.208);
+  const stripe=ink(0xd45c17);
+  for(let i=0;i<3;i++){
+    const m=plate(scene,.054,print.h*.73,.002,.004,print.x+print.w*.35+i*.095,print.y,.238,stripe,0);
+    m.rotation.z=-.42;
+  }
+  // Deep smoke-tinted tape window, chamfered from a molded front rim toward
+  // the exposed moving reel assemblies; a dark-brown winding bridge.
+  const win=xyz(w,h,.139,.386,.722,.301);
+  profiled(scene,win.w+.048,win.h+.055,.085,[[0,.187],[.019,.226],[.043,.247],[.073,.201]],win.x,win.y,material(0x37332e,.38,.55),false);
+  plate(scene,win.w-.075,win.h-.084,.041,.015,win.x,win.y,.194,rubber(),.004);
+  plate(scene,win.w*.75,win.h*.70,.023,.014,win.x,win.y,.213,microfinish(material(0x302117,.23,.77)),.007);
+  const r=Math.min(win.h*.43,win.w*.23),sep=win.w*.267;
+  // Tape run with slit and tiny guide rails near the lower edge.
+  plate(scene,win.w*.68,.035,.008,.012,win.x,win.y-win.h*.294,.245,material(0x634228,.22,.64),.004);
+  const reels=[reel(scene,win.x-sep,win.y,r),reel(scene,win.x+sep,win.y,r)];
+  plate(scene,win.w*.84,.012,.003,.007,win.x,win.y+win.h*.426,.357,material(0x8b8175,.39,.48),.001);
+  // Head access / pinch roller opening is a shaped molded lower part,
+  // not another decorative rectangle on the UI.
+  const q=new T.Shape(),bw=w*.665,hh=h*.203,top=bw*.77;
+  q.moveTo(-bw/2,-hh/2);q.lineTo(bw/2,-hh/2);q.lineTo(top/2,hh/2);q.lineTo(-top/2,hh/2);q.closePath();
+  const lower=new T.Mesh(new T.ExtrudeGeometry(q,{depth:.04,bevelEnabled:true,bevelSize:.023,bevelThickness:.018,bevelSegments:2,steps:1,curveSegments:3}),microfinish(material(0x28251f,.28,.64),"key"));
+  lower.position.set(0,-h*.365,.175);scene.add(lower);
+  for(let i=0;i<2;i++){
+    const x=(i===0?-1:1)*w*.243,y=-h*.392;
+    cylinder(scene,.079,.014,x,y,.254,rubber(),32);
+    ring(scene,.066,.008,x,y,.269,material(0x454139,.39,.5));
+    const guideX=(i===0?-1:1)*w*.159;
+    cylinder(scene,.048,.015,guideX,-h*.429,.254,rubber(),32);
+  }
+  plate(scene,w*.155,h*.062,.016,.011,0,-h*.422,.253,rubber(),.004);
+  plate(scene,w*.065,.026,.006,.008,0,-h*.422,.268,material(0x94816a,.55,.52),.001);
+  // Four optical fasteners plus molded grip ribbing at the lower corners.
+  for(const [x,y] of [[-.444,.397],[.444,.397],[-.444,-.391],[.444,-.391]])screw(scene,w*x,h*y,.43,x*y);
+  for(const sign of [-1,1])for(let i=0;i<4;i++)plate(scene,.024,h*.095,.002,.006,sign*(w*.423-i*.043),-h*.25,.205,material(0x383530,.22,.72),.002);
+  return reels;
+}
 function makeModel(
   kind: Kind,
   element: HTMLElement,
@@ -362,7 +410,7 @@ function makeModel(
     h = 1.5;
   } else if (kind === "cassette" || kind === "archive") {
     w = 4.11;
-    h = 1.12;
+    h = kind === "cassette" ? 2.53 : 1.12;
   } else if (kind === "recorder") {
     w = 4.26;
     h = (w * element.clientHeight) / Math.max(1, element.clientWidth);
@@ -464,7 +512,7 @@ function makeModel(
       );
       model.key = key(scene, p, false, true).g;
     }
-  } else model.reels = cassette(scene, w, h);
+  } else model.reels = kind==="cassette"?homeCassette(scene,w,h):cassette(scene,w,h);
   if(kind==="radio"||kind==="settings"||kind==="recorder"){for(const group of [model.knob,model.record,model.play,model.key])group?.traverse(o=>{if(o instanceof T.Mesh)o.castShadow=true;});}else keyLight.castShadow=false;
   return model;
 }

@@ -27,7 +27,7 @@ test("two listeners exchange a recording and a private reply", async ({
   browser,
   page,
 }) => {
-  test.setTimeout(60000);
+  test.setTimeout(100000);
   const other = await browser.newPage({
     viewport: { width: 390, height: 844 },
   });
@@ -43,7 +43,8 @@ test("two listeners exchange a recording and a private reply", async ({
   await expect(ui(page, "speaker")).toHaveText("Dad");
   await click(page, "cc");
   await expect(ui(page, "words")).toContainText("bicycle");
-  await click(page, "invite");
+  await click(page, "members");
+  await btn(page, "Invite family");
   await btn(page, "Create invite link");
   const link = await page.locator("dialog input").inputValue();
   await btn(page, "Close");
@@ -52,6 +53,8 @@ test("two listeners exchange a recording and a private reply", async ({
   await record(other);
   await click(page, "broadcast");
   await expect(ui(page, "speaker")).toHaveText("Alex", { timeout: 15000 });
+  await expect(ui(page,"recent-list").locator(".recent-episode")).toHaveCount(2);
+  await expect(ui(page,"recent-list").locator(".recent-episode[aria-current=true]")).toHaveCount(1);
   await click(page, "play");
   await expect(ui(page, "play")).toHaveText("PAUSE");
   await record(page, true);
@@ -60,10 +63,27 @@ test("two listeners exchange a recording and a private reply", async ({
   await click(other, "inbox");
   await expect(other.locator("dialog audio")).toHaveAttribute("src", /^blob:/);
   await btn(other, "Close");
+  // Actual sender-only reply deletion, through the existing Inbox UI.
+  await click(page,"inbox");await expect(page.getByRole("button",{name:"Delete sent reply",exact:true})).toBeVisible();
+  page.once("dialog",d=>d.accept());
+  await btn(page,"Delete sent reply");
+  await expect(page.getByText("No private replies yet.",{exact:true})).toBeVisible();
+  await btn(page,"Close");
+  await other.reload();await click(other,"inbox");
+  await expect(other.getByText("No private replies yet.",{exact:true})).toBeVisible();
+  await btn(other,"Close");
   await click(other, "settings");
   other.on("dialog", (d) => d.accept());
   await btn(other, "Delete");
   await expect(ui(other, "speaker")).toHaveText("Mum");
+  await btn(other, "Close");
+  const stationId=await other.evaluate(()=>localStorage.getItem("station"));
+  await click(other,"members");await btn(other,"Leave station");
+  await expect.poll(()=>other.evaluate(async(id)=>{
+    const response=await fetch("/state",{headers:{"X-Freq":"1",Authorization:"Bearer "+localStorage.freqToken}});
+    const result=await response.json();
+    return result.stations.some((station:{id:string})=>station.id===id);
+  },stationId)).toBe(false);
   await click(page, "eject");
   await expect(page.locator("dialog")).toContainText("Family Chaos FM");
   expect(errors).toEqual([]);
@@ -214,4 +234,33 @@ test("standalone host background stops microphone and retains the unshared previ
   await expect(page.locator("dialog audio")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.locator("dialog")).not.toBeVisible();
+});
+
+
+test("withdraw AI consent from the existing My recordings flow, with no live AI traffic",async({page})=>{
+  test.setTimeout(45000);
+  // Synthetic config capability only; actual API/SQLite/media remain the fixture.
+  await page.route("**/config",route=>route.fulfill({json:{mode:"demo",url:"",key:"",ai_configured:true}}));
+  await page.goto(origin);await expect(ui(page,"speaker")).toHaveText("Mum");
+  await click(page,"record");await btn(page,"Start recording");
+  await expect(page.locator("dialog").getByText("0:01",{exact:true}).last()).toBeVisible();
+  await page.getByRole("button",{name:/Stop/}).click();
+  await expect(page.locator("dialog audio")).toBeVisible();
+  const consent=page.getByRole("checkbox",{name:/Allow Sarvam/});
+  await expect(consent).not.toBeChecked();await consent.check();
+  await btn(page,"Share with station");
+  await expect(page.locator("dialog")).not.toBeVisible();
+  await click(page,"settings");
+  await page.getByRole("button",{name:/My recordings/}).click();
+  await expect(page.getByRole("button",{name:"Withdraw AI consent",exact:true})).toBeVisible();
+  page.once("dialog",d=>d.accept());
+  await btn(page,"Withdraw AI consent");
+  await expect(page.getByRole("button",{name:"Withdraw AI consent",exact:true})).toHaveCount(0);
+  await expect(page.getByText("AI consent withdrawn",{exact:true})).toBeVisible();
+  const consentValues=await page.evaluate(async()=>{
+    const response=await fetch("/state",{headers:{"X-Freq":"1",Authorization:"Bearer "+localStorage.freqToken}});
+    const state=await response.json();
+    return state.stations.flatMap((s:{drops:Array<{consent:number}>})=>s.drops.map(d=>d.consent));
+  });
+  expect(consentValues).toContain(0);expect(consentValues).not.toContain(1);
 });

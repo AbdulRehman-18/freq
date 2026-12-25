@@ -59,7 +59,7 @@ type Station = Person & {
   members: Person[];
   episodes: Episode[];
   pending: number;
-  drops: { id: string; created: number; episode: string }[];
+  drops: { id: string; created: number; episode: string; consent?: number }[];
   links: { token: string; remaining: number }[];
 };
 type Letter = {
@@ -88,6 +88,7 @@ function date(day: string) {
   });
 }
 let auth: SupabaseClient | undefined;
+let aiConfigured:boolean|undefined;
 class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -102,16 +103,18 @@ async function api(
     : localStorage.freqToken;
   if (!token) throw new ApiError("Sign in to continue",401);
   const multipart = body instanceof FormData;
-  const r = await fetch("/" + path, {
-    method,
-    cache: "no-store",
-    headers: {
-      "X-Freq": "1",
-      Authorization: "Bearer " + token,
-      ...(body && !multipart ? { "Content-Type": "application/json" } : {}),
-    },
-    body: multipart ? body : JSON.stringify(body),
-  });
+  let r:Response;
+  try {
+    r=await fetch("/"+path,{
+      method,cache:"no-store",
+      headers:{"X-Freq":"1",Authorization:"Bearer "+token,...(body&&!multipart?{"Content-Type":"application/json"}:{})},
+      body:multipart?body:JSON.stringify(body),
+      signal:AbortSignal.timeout(multipart?150000:path.startsWith("audio/")?60000:20000),
+    });
+  } catch(error) {
+    const timedOut=error instanceof DOMException&&(error.name==="TimeoutError"||error.name==="AbortError");
+    throw new ApiError(timedOut?"Request timed out. Refresh or retry safely.":"Connection unavailable. Please try again.",503);
+  }
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));
     throw new ApiError(
@@ -269,6 +272,7 @@ function setView(view: "radio" | "replies" | "archive" | "settings") {
   root.dataset.freqscreen = view;
   const ids = ["radio", "inbox", "archive"];
   const selected = view === "archive" ? 2 : view === "replies" ? 1 : 0;
+  root.style.setProperty("--nav-index",String(selected));
   ids.forEach((id, i) => {
     if (i === selected) button(id).setAttribute("aria-current", "page");
     else button(id).removeAttribute("aria-current");
@@ -474,6 +478,22 @@ function brandMark() {
   letterforms.setAttribute("fill","currentColor");letterforms.setAttribute("fill-rule","evenodd");
   letterforms.setAttribute("d","M228.00 4.92 L220.00 6.79 L214.00 9.66 L209.31 13.00 L204.67 18.00 L202.59 21.00 L198.64 29.00 L194.49 40.00 L193.22 46.00 L193.16 50.00 L193.68 53.00 L194.96 56.00 L196.48 58.00 L199.00 60.22 L202.35 62.00 L210.00 64.08 L222.00 64.51 L227.00 72.08 L243.00 72.17 L244.16 71.00 L239.50 63.00 L239.33 62.00 L248.00 56.53 L252.31 52.00 L254.46 49.00 L257.43 43.00 L263.37 28.00 L264.32 24.00 L264.27 18.00 L263.49 15.00 L261.00 11.00 L257.43 8.00 L254.00 6.31 L248.00 4.90 L244.00 4.61Z M38.00 5.89 L33.00 7.36 L27.00 10.73 L24.00 13.44 L20.62 18.00 L2.49 62.00 L2.44 63.00 L3.00 63.45 L19.00 63.43 L21.10 60.00 L27.93 43.00 L29.00 42.21 L61.00 42.17 L62.48 40.00 L64.46 35.00 L65.90 31.00 L65.68 30.00 L65.00 29.68 L35.00 29.66 L33.83 29.00 L35.76 24.00 L36.97 22.00 L39.00 20.08 L43.00 18.52 L73.00 18.24 L74.34 17.00 L78.94 6.00 L78.00 5.15 L44.00 5.24Z M84.00 5.93 L78.81 17.00 L59.63 63.00 L61.00 63.43 L76.00 63.45 L78.11 60.00 L84.00 45.79 L85.00 44.88 L86.00 44.77 L93.00 44.80 L96.00 44.89 L97.44 46.00 L102.87 60.00 L105.00 63.36 L122.00 63.49 L122.58 63.00 L122.40 62.00 L114.82 45.00 L115.00 44.29 L116.00 43.57 L121.70 42.00 L127.00 39.06 L130.16 36.00 L133.30 32.00 L135.42 28.00 L137.43 21.00 L137.34 16.00 L136.00 12.29 L134.00 9.75 L131.47 8.00 L129.00 6.80 L125.00 5.75 L86.00 5.32Z M162.00 5.95 L158.00 7.15 L153.00 9.74 L149.06 13.00 L145.83 17.00 L143.17 22.00 L133.83 45.00 L132.57 51.00 L133.31 56.00 L136.08 60.00 L139.34 62.00 L143.00 63.21 L149.00 63.64 L181.00 63.56 L182.00 62.85 L183.24 60.00 L186.39 52.00 L186.00 51.21 L158.00 50.89 L153.00 50.15 L151.82 49.00 L151.28 47.00 L153.30 41.00 L154.00 40.28 L155.00 40.17 L187.07 40.00 L188.14 39.00 L191.97 30.00 L192.00 28.74 L191.00 28.31 L160.00 28.28 L159.45 28.00 L159.14 27.00 L160.71 23.00 L162.16 21.00 L164.00 19.54 L168.00 18.37 L199.00 17.89 L200.22 16.00 L204.21 6.00 L203.00 5.25 L197.00 5.24 L169.00 5.23Z M229.00 17.87 L226.00 18.67 L222.00 20.70 L219.62 23.00 L216.66 28.00 L212.54 38.00 L211.02 44.00 L211.59 48.00 L214.00 50.29 L217.00 51.17 L226.00 51.22 L229.00 51.11 L232.00 50.25 L234.79 49.00 L237.00 47.30 L240.47 42.00 L246.13 27.00 L246.22 22.00 L244.00 19.20 L241.00 18.10 L237.00 17.60Z M96.00 18.42 L93.88 22.00 L90.00 32.07 L102.00 32.51 L110.00 32.47 L112.00 32.04 L114.31 31.00 L117.00 28.79 L118.24 27.00 L119.26 24.00 L119.35 22.00 L118.55 20.00 L116.00 18.49Z M263.00 49.84 L261.00 50.60 L258.61 53.00 L256.79 59.00 L256.71 60.00 L257.60 62.00 L259.00 63.33 L261.00 63.96 L267.00 64.08 L270.00 63.33 L272.47 61.00 L274.29 57.00 L274.71 54.00 L274.16 52.00 L273.00 50.70 L271.00 49.77Z");wordmark.append(letterforms);return wordmark;
 }
+// Optical 24px navigation symbols: shared gentle radius, round terminals and
+// consistent stroke. Original vectors, with clear silhouettes at phone scale.
+const navigationShapes={
+ radio:["M5 7.5 17.7 3.1","M4.7 7.8h14.6a2.5 2.5 0 0 1 2.5 2.5v7.8a2.5 2.5 0 0 1-2.5 2.5H4.7a2.5 2.5 0 0 1-2.5-2.5v-7.8a2.5 2.5 0 0 1 2.5-2.5Z","M5.8 11.5h12.4","M8.3 14.65a2.05 2.05 0 1 0 .01 4.1 2.05 2.05 0 0 0-.01-4.1Z","M13.3 15.5h4.9m-4.9 2.9h4.9"],
+ inbox:["M12 3.45c5.16 0 9.25 3.55 9.25 8.2S17.16 19.8 12 19.8a10.9 10.9 0 0 1-3.17-.46l-5.5 1.3 1.39-4.3a7.42 7.42 0 0 1-1.97-4.7c0-4.65 4.1-8.19 9.25-8.19Z","M7.4 12h1.2m2.1 0H13m2.1 0h1.5"],
+ archive:["M4.3 6.5h15.4A2.3 2.3 0 0 1 22 8.8v9.05a2.3 2.3 0 0 1-2.3 2.3H4.3a2.3 2.3 0 0 1-2.3-2.3V8.8a2.3 2.3 0 0 1 2.3-2.3Z","M6 3.9h12","M7.3 10a2.35 2.35 0 1 0 .01 4.7 2.35 2.35 0 0 0-.01-4.7Zm9.4 0a2.35 2.35 0 1 0 .01 4.7 2.35 2.35 0 0 0-.01-4.7Z","M9.65 12.35h4.7M5.7 20.1l1.7-3.2h9.2l1.7 3.2"]
+} as const;
+function navGlyph(id:keyof typeof navigationShapes){
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");svg.setAttribute("focusable","false");
+  svg.setAttribute("class","freq-tab-symbol");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.7");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");
+  for(const d of navigationShapes[id]){
+    const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",d);svg.append(path);
+  }
+  return svg;
+}
 function setup() {
   installRange("seek","Seek");
   installRange("level","Volume");
@@ -481,15 +501,11 @@ function setup() {
   // (including the R and Q counters), not a substituted typeface or header image.
   ui("logo").replaceChildren(brandMark());
   ui("mark").replaceChildren("FREQ", el("b", "."));
-  mark("radio", Radio);
-  mark("archive", CassetteTape);
-  mark("inbox", Reply);
-  ui("archive-link").append(icon(ChevronDown, 13));
-  const cassetteGlyph = el("span", "", "home-archive-glyph");
-  cassetteGlyph.setAttribute("aria-hidden", "true");
-  cassetteGlyph.append(icon(CassetteTape, 18));
-  ui("tape").append(cassetteGlyph);
-  mark("invite", UserPlus, 16);
+  for(const id of ["radio","inbox","archive"] as const) ui(id).prepend(navGlyph(id));
+  ui("recent-all").append(icon(ChevronRight,15));
+  const indicator=el("span","","playing-indicator");indicator.setAttribute("aria-hidden","true");
+  for(let i=0;i<3;i++)indicator.append(el("i"));
+  ui("player-status").prepend(indicator);
   for (const [id, node] of Object.entries({
     settings: Settings,
     cc: Subtitles,
@@ -581,9 +597,14 @@ function setup() {
       );
     });
 }
+function syncPlayerStatus(){
+  const label=!ep?"No broadcast yet":audio.paused?"Ready to listen":"Now playing";
+  if(ui("player-status-label").textContent!==label)ui("player-status-label").textContent=label;
+}
 function transport() {
   const paused = audio.paused;
   root.classList.toggle("playing", !paused);
+  syncPlayerStatus();
   hardware3D.playing(ui("case"), !paused);
   hardware3D.playing(ui("door"), !paused, () => audio.currentTime);
   button("play").replaceChildren(
@@ -592,6 +613,7 @@ function transport() {
   );
   button("play").ariaLabel = paused ? "Play" : "Pause";
   button("play").setAttribute("aria-pressed",String(!paused));
+
 }
 function skip(delta: number) {
   if (!ep || !loaded) return;
@@ -604,21 +626,22 @@ function update() {
   const p = current(),
     t = Math.min(audio.currentTime, duration()),
     seek = slider("seek");
+  syncPlayerStatus();
   ui("speaker").textContent = p?.name || "Ready to record";
   const art = ui("art");
   const avatar = p?.author ? initial(p.name) : "";
-  if (art.dataset.avatar !== avatar) {
-    art.dataset.avatar = avatar;
-    art.replaceChildren(avatar || icon(AudioLines, 20));
+  // Only the known fictional local sample uses illustrated portraits.
+  const demo=Boolean(!auth&&s?.name==="Family Chaos FM"&&s.members.some(x=>x.name==="Mum")&&s.members.some(x=>x.name==="Dad"));
+  const portrait=demo&&p?.author?(p.name==="Mum"?1:p.name==="Dad"?2:p.author===data.id?3:0):0;
+  const avatarKey=portrait?"fictional-"+portrait:avatar;
+  if (art.dataset.avatar !== avatarKey) {
+    art.dataset.avatar = avatarKey;
+    art.replaceChildren(portrait?demoPortrait(portrait):avatar||icon(AudioLines,20));
     art.setAttribute("aria-hidden", "true");
   }
   ui("details").textContent =
     ep && p
-      ? date(ep.day) +
-        " · " +
-        (ep.parts.indexOf(p) + 1) +
-        " of " +
-        ep.parts.length
+      ? "Voice " + (ep.parts.indexOf(p) + 1) + " of " + ep.parts.length
       : s?.pending
         ? s.pending + " queued"
         : "Share your first update";
@@ -642,7 +665,7 @@ function update() {
   }
   let text=cap[captionLanguage];
   if(!text&&available.length){const alt=available[0];text=languageName(captionLanguage)+" captions were not generated. "+languageName(alt)+" caption: "+cap[alt];}
-  ui("words").textContent=(p?.host?p.host+"  ":"")+(text||"Captions unavailable");
+  ui("words").textContent=text||"Captions unavailable";
 }
 // Preview mechanical movement while a hand is turning the knob, even when
 // only one station exists; the rotor settles to the real selected frequency.
@@ -687,20 +710,45 @@ function digits(f: string) {
   ui("scale").style.setProperty("--freq", (+f - 88) * 5 + "%");
   paintRadioAngle(radioDragAngle??dialRotation(+f));
 }
+let recentSignature="";
+function renderRecent(){
+  const list=ui("recent-list"),items=episodes().slice(0,4),stationId=s?.id||"";
+  const sig=JSON.stringify([stationId,s?.name,ep?.id,items.map(e=>[e.id,e.revision,e.day,e.parts.length,e.parts.at(-1)?.end])]);
+  if(sig===recentSignature)return;recentSignature=sig;
+  list.replaceChildren();list.dataset.count=String(items.length);
+  button("recent-all").disabled=!s;
+  if(!items.length){
+    const empty=el("div","","recent-empty");
+    const badge=el("span","","recent-cover");badge.append(icon(CassetteTape,24));
+    const copy=el("div","","recent-empty-copy");copy.append(el("strong","The first cassette"),el("small","Your broadcasts will appear here."));
+    empty.append(badge,copy);list.append(empty);return;
+  }
+  for(const e of items){
+    const selected=e.id===ep?.id;
+    const b=action("",()=>{if(stationId&&s?.id===stationId){if(ep?.id===e.id){window.scrollTo({top:0,behavior:reducedMotion()?"auto":"smooth"});}else select(stationId,e.id);}},undefined,"recent-episode");
+    b.setAttribute("aria-label","Load broadcast "+date(e.day)+" · "+clock(e.parts.at(-1)?.end||0)+" · "+e.parts.length+" voice segments"+(selected?" · selected":""));
+    if(selected)b.setAttribute("aria-current","true");
+    const cover=el("span","","recent-cover");cover.append(icon(CassetteTape,25));cover.setAttribute("aria-hidden","true");
+    const copy=el("span","","recent-copy");copy.append(el("strong",date(e.day)),el("small",e.parts.length+" "+(e.parts.length===1?"segment":"segments")+" · "+clock(e.parts.at(-1)?.end||0)));
+    const end=el("span","","recent-end");end.append(icon(selected?Check:ChevronRight,17));
+    b.append(cover,copy,end);list.append(b);
+  }
+}
 function render(jump?: number) {
   s = data.stations.find((x) => x.id === sid) || data.stations[0];
   owner = s?.owner === data.id;
   ep = episodes().find((e) => e.id === eid) || episodes()[0];
-  ui("profile").textContent = initial(data.name);
-  ui("station").textContent = s ? "PRIVATE STATION" : "CHOOSE STATION";
+  ui("station").replaceChildren(el("span",s?.name||"Choose a station","station-hero-name"),icon(ChevronDown,19));
   ui("station").ariaLabel = s ? "Choose station · " + s.name : "Choose or create a station";
+  ui("profile").textContent=initial(data.name);
+  ui("profile").title="My profile";
   ui("station").title = s ? s.name + " · choose station" : "Choose a station";
   ui("members").replaceChildren(memberGlyph());
   ui("schedule-members").replaceChildren();
   if (s) {
     const count = s.members.length + " member" + (s.members.length === 1 ? "" : "s");
     ui("members").append(el("span", count, "sr-only"));
-    ui("schedule-members").setAttribute("aria-label", count + " in this station");
+    ui("schedule-members").setAttribute("aria-label", count + " in this station · View members");
     // Concept portraits are explicitly illustrative and only used for the
     // known fictional local demo. Real stations retain neutral initials.
     const fictional = !auth && s.name === "Family Chaos FM" &&
@@ -727,36 +775,31 @@ function render(jump?: number) {
       ui("schedule-members").append(face);
     }
   }
-  ui("invite").hidden = !owner;
-  ui("alarm").replaceChildren(
-    icon(Clock3, 15),
-    s
-      ? busy()
-        ? "Preparing broadcast…"
-        : "Daily broadcast at " + s.alarm + " · " + s.zone
-      : "No station selected",
-  );
+  ui("alarm").replaceChildren(icon(Clock3,15),s?"Daily at "+s.alarm:"No station");
+  ui("alarm").title=s?"Station daily schedule · "+s.zone:"";
+  ui("alarm").setAttribute("aria-label",s?"Daily broadcast at "+s.alarm+" station time":"No station selected");
   button("broadcast").hidden = !owner;
   button("broadcast").disabled = busy();
-  button("broadcast").textContent =
-    s?.episodes[0]?.status === "failed" ? "Retry broadcast" : "Broadcast now";
+  const failedBroadcast=s?.episodes[0]?.status==="failed";
+  button("broadcast").textContent=failedBroadcast?"Retry":"Broadcast";
+  button("broadcast").ariaLabel=failedBroadcast?"Retry broadcast":"Broadcast now";
   digits(s?.freq || "");
   ui("lcd-station").textContent = s?.name || "Choose a station";
-  ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
+  ui("schedule-title").textContent=busy()?"Preparing tonight":"Tonight";
   root.dataset.broadcastBusy = String(busy());
-  ui("schedule-meta").textContent = s
-    ? busy() ? "Mixing today’s episode"
-    : s.pending ? s.pending + " recording" + (s.pending === 1 ? "" : "s") + " queued"
-    : "No new recordings queued"
-    : "Create a station to begin";
+  ui("schedule-caption").textContent=s?"The family show":"Your station";
+  ui("schedule-meta").textContent=s
+    ? busy()?"Mixing your episode"
+    : s.pending?s.pending+" voice "+(s.pending===1?"drop":"drops")+" queued"
+    :"No new voice drops yet"
+    :"Create a station to begin";
+  renderRecent();
   ui("tape-name").textContent = ep ? s!.name : "Blank tape";
-  ui("tapefoot").textContent = ep ? clock(duration()) : "—";
   ui("cassette-date").textContent = ep ? date(ep.day) : "No cassette loaded";
-  ui("cassette-length").textContent = ep ? clock(duration()) + " • " + ep.parts.length + " segments" : "—";
+  button("door").ariaLabel=ep?"Browse cassettes · "+s!.name+" · "+date(ep.day):"Browse cassettes";
   button("previous").disabled = button("next").disabled = !ep;
   button("record").disabled = !s;
   button("eject").disabled = !s;
-  button("archive-link").disabled = !s;
   button("door").disabled = !s;
   ui("members").ariaLabel = s ? s.members.length + " station members" : "Station members";
   const next = ep ? ep.id + ep.revision : "";
@@ -1006,12 +1049,13 @@ function panel(title: string, back=false) {
       action("Private invite link",()=>panel("Invite family"),UserPlus,"settings-row"),
       action("My recordings ("+edit.drops.length+")",()=>panel("My recordings"),Mic,"settings-row"),
       action("My profile",()=>panel("Profile"),Users,"settings-row")));
+    const creationRequest=crypto.randomUUID();
     const save=action(edit?"Save settings":"Create station",async()=>{
       if(![name,freq,zone,alarm].every(n=>n.reportValidity()))return;
       if(!name.value.trim()){name.setCustomValidity("Enter a station name.");name.reportValidity();name.setCustomValidity("");return;}
       save.disabled=true;
       try{
-        const id=await api(edit?base()+"/settings":"stations",{name:name.value.trim(),freq:+freq.value,zone:zone.value,alarm:alarm.value,lang:lang.value});
+        const id=await api(edit?base()+"/settings":"stations",{name:name.value.trim(),freq:+freq.value,zone:zone.value,alarm:alarm.value,lang:lang.value,...(!edit?{request_id:creationRequest}:{})});
         await refresh();select(id);
       }finally{save.disabled=false;}
     },Check,"primary");
@@ -1052,6 +1096,7 @@ function panel(title: string, back=false) {
         else message("Source unavailable");
       }, Reply, "reply-link");
       card.append(head, player, link);
+      if(r.sender===data.id)card.append(action("Delete sent reply",()=>remove("replies/"+r.id,"Delete this private reply for both listeners? Downloaded copies cannot be recalled.","Inbox"),Trash2,"reply-link"));
       append(card);
       run(async () => {
         const blob = await api("audio/" + r.id);
@@ -1073,6 +1118,12 @@ function panel(title: string, back=false) {
       else say(p.name + (p.id === s.owner ? " · Host" : ""));
     }
     if (owner) primary("Invite family", () => panel("Invite family"), UserPlus);
+    else item("Leave station",async()=>{
+      if(!s||owner||!confirm("Leave this station? Your recordings and sent replies in this station will be removed, affected shows rebuilt, and older invite links revoked."))return;
+      const id=s.id;await api("stations/"+id+"/membership",undefined,"DELETE");await refresh();close(true);
+      if(s)revealRadio();else showStationStart();
+      message("You left the station");
+    },Users);
     item("My profile", () => panel("Profile"), Users);
   }
   if (title === "Invite family") {
@@ -1126,26 +1177,21 @@ function panel(title: string, back=false) {
       // Keep the complete actual metadata available to assistive technology.
       tile.setAttribute("aria-label", "Open cassette " + date(e.day) + " · " + s.name + " · " + clock(e.parts.at(-1)?.end || 0) + " · " + e.parts.length + " segments" + (e === ep ? " · loaded" : ""));
       grid.append(tile);
-      hardware3D.attach(tile, "archive");
+      hardware3D.attach(tile, "cassette");
     }
     if (grid.childElementCount) append(grid);
   }
   if (title === "My recordings") {
     item("My profile",()=>panel("Profile"),Users);
     if (!s.drops.length) say("No recordings yet.");
-    for (const d of s.drops)
-      row(
-        new Date(d.created * 1000).toLocaleDateString() +
-          " · " +
-          (d.episode ? "On tape" : "Queued"),
-        "Delete",
-        () =>
-          remove(
-            "drops/" + d.id,
-            "Delete this recording and related replies? Downloaded copies cannot be recalled.",
-            title,
-          ),
-      );
+    for(const d of s.drops){
+      const label=new Date(d.created*1000).toLocaleDateString()+" · "+(d.episode?"On tape":"Queued");
+      row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording and related replies? Downloaded copies cannot be recalled.",title));
+      if(d.consent===1)row(label+" · AI consent given","Withdraw AI consent",async()=>{
+        if(!confirm("Withdraw AI consent? Future AI processing of this recording stops. Generated captions and host narration will be removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
+        await api("drops/"+d.id+"/withdraw-consent",{}, "POST");await refresh();panel(title);message("AI consent withdrawn");
+      });
+    }
   }
   if (title === "Record" || title === "Reply") {
     audio.pause();
@@ -1220,9 +1266,10 @@ function recorder(p: Part | undefined, offset: number) {
     hardware3D.recording(ui("case"),false);
     button("record").setAttribute("aria-pressed","false");
     clearInterval(timer);
-    stream?.getTracks().forEach((t) => t.stop());
-    ctx?.close();
-    ctx = undefined;
+    stream?.getTracks().forEach(t=>{t.onended=null;t.stop();});
+    stream=undefined;
+    void ctx?.close().catch(()=>{});
+    ctx=undefined;
   }
   function stop() {
     if (m?.state === "recording") m.stop();
@@ -1261,7 +1308,12 @@ function recorder(p: Part | undefined, offset: number) {
       ctx.createMediaStreamSource(stream).connect(a);
       const chunks: Blob[] = [];
       let startedAt = 0;
-      rec.ondataavailable = (e) => chunks.push(e.data);
+      rec.ondataavailable=(e)=>chunks.push(e.data);
+      rec.onerror=()=>{
+        rec.onstop=null;stop();release();
+        if(active){reset();message("Recording interrupted. Please retry.");}
+      };
+      stream.getAudioTracks().forEach(track=>{track.onended=()=>{if(active)stop();};});
       rec.onstop = () => {
         release();
         if (!active) return;
@@ -1280,6 +1332,7 @@ function recorder(p: Part | undefined, offset: number) {
           lang = language(s?.lang||"en-IN"),
           consent = el("input");
         consent.type = "checkbox";
+        consent.disabled=aiConfigured===false;
         const recorded = clock(Math.max(0, (performance.now() - startedAt) / 1000));
         area.replaceChildren(
           faceplate("preview", el("div", recorded, "record-clock"), player),
@@ -1291,6 +1344,7 @@ function recorder(p: Part | undefined, offset: number) {
           );
           option.className = "opt";
           area.append(field("Spoken language", lang), option);
+          if(aiConfigured===false)area.append(el("p","AI processing is not configured on this server. Your original voice can still be shared.","privacy-note"));
         }
         const buttons = el("div", "", "record-actions"),
           discard = action("Discard", reset, Trash2, "secondary");
@@ -1302,7 +1356,7 @@ function recorder(p: Part | undefined, offset: number) {
             if (p) f.set("offset", String(offset));
             else {
               f.set("lang", lang.value);
-              f.set("consent", String(consent.checked));
+              f.set("consent",String(consent.checked&&aiConfigured!==false));
             }
             send.disabled = discard.disabled = true;
             try {
@@ -1408,50 +1462,41 @@ const storySteps=[
   {title:"One family. One frequency.",description:"All the little updates become a daily show, wherever life takes you.",label:"02 · DAILY RADIO"},
   {title:"Keep it close.",description:"Reply privately, and save the stories you’ll want to hear again.",label:"03 · YOUR MEMORIES"}
 ] as const;
-function editorialWave(seed=0){
-  const wave=el("span","","story-wave");wave.setAttribute("aria-hidden","true");
-  const shapes=[[9,15,25,16,9,23,34,20,9,17,29,15,8,22,31,14,10,19,11],[8,19,30,17,11,24,15,33,20,9,25,17,11,30,21,8,18,27,12],[12,26,14,33,21,9,16,28,15,24,8,19,32,15,9,22,12,16,8]];
-  for(const h of shapes[seed%shapes.length]){const line=el("i");line.style.height=h+"px";wave.append(line);}
-  return wave;
-}
+// Three original cloud-like speech silhouettes, composed as illustration only.
+// DOM text stays readable and the portrait assets are the existing fictional voices.
+const bubbleShapes=[
+  "M39 13 C53 -1 78 0 92 13 C109 2 135 4 149 16 C169 5 193 11 205 27 C232 23 246 42 238 60 C250 78 236 97 219 100 C218 120 189 128 172 115 C154 130 131 124 116 115 C97 128 75 123 65 111 C43 123 22 110 23 92 C3 83 0 63 15 48 C8 28 24 13 39 13Z",
+  "M37 22 C54 3 79 2 96 14 C113 1 141 2 156 17 C180 4 202 13 211 31 C234 27 247 42 238 62 C250 80 236 100 214 101 C207 122 181 128 164 116 C143 130 122 122 110 112 C91 127 67 119 56 109 C33 121 12 106 16 88 C-1 76 1 54 19 45 C15 31 23 23 37 22Z",
+  "M39 14 C54 0 78 4 92 16 C110 3 133 5 148 18 C169 6 193 13 202 30 C226 22 246 40 238 61 C249 77 237 98 218 102 C211 122 184 128 168 116 C150 127 128 126 113 114 C97 127 73 123 59 111 C37 121 18 110 21 92 C3 85 -2 65 15 48 C6 29 24 13 39 14Z",
+] as const;
 function storyPortrait(n:number){
   const holder=el("span","","story-portrait");holder.append(demoPortrait(n));holder.setAttribute("aria-hidden","true");return holder;
 }
-function storyNote(tone:string,portrait:number,caption:string,quote:string,seconds:string,seed:number){
-  const card=el("div","","story-note "+tone);
-  const row=el("div","","story-note-top");
-  row.append(storyPortrait(portrait),el("span",caption,"story-note-label"),el("span",seconds,"story-note-time"));
-  card.append(row,el("strong",quote,"story-note-quote"));
-  const transport=el("div","","story-note-transport");
-  const play=el("span","","story-note-play");play.append(icon(Play,14));
-  transport.append(play,editorialWave(seed));card.append(transport);
-  return card;
+function voiceBubble(index:number,portrait:number,quote:string,seconds:string){
+  const bubble=el("div","","story-note voice-bubble voice-bubble-"+index);
+  const shape=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  shape.setAttribute("class","voice-bubble-shape");shape.setAttribute("viewBox","0 0 246 130");shape.setAttribute("preserveAspectRatio","none");
+  const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",bubbleShapes[index]);path.setAttribute("fill","currentColor");shape.append(path);
+  const copy=el("div","","voice-bubble-copy");copy.append(el("span",quote,"voice-bubble-quote"));
+  const time=el("span","","voice-bubble-time");time.append(icon(AudioLines,13),el("span",seconds));copy.append(time);
+  bubble.append(shape,copy,storyPortrait(portrait));return bubble;
 }
+const voiceStories=[
+  [{portrait:1,quote:"Just made your favourite dinner.",time:"0:14"},
+   {portrait:2,quote:"When you get home, tell us how your day went.",time:"0:22"},
+   {portrait:3,quote:"I’ll listen after work. Miss you!",time:"0:09"}],
+  [{portrait:2,quote:"Guess what happened today!",time:"0:21"},
+   {portrait:1,quote:"A little news from each of us, together tonight.",time:"0:16"},
+   {portrait:3,quote:"Our family show, every evening.",time:"0:12"}],
+  [{portrait:1,quote:"I still remember that story you told me.",time:"0:12"},
+   {portrait:3,quote:"That made my day. Sending you a quiet reply.",time:"0:08"},
+   {portrait:2,quote:"Keep this one to listen again.",time:"0:15"}]
+] as const;
 function storyArt(step:number,compact=false){
-  const art=el("div","","story-art story-art-"+step+(compact?" story-compact":""));
-  // An original illustrative preview, never audio playback, never live
-  // family data. The actual actions are the accessible controls below.
+  const art=el("div","","story-art bubble-art"+(compact?" story-compact":""));
+  // No imitation of a live inbox: fictional examples, never user data.
   art.setAttribute("aria-hidden","true");
-  const mark=el("span","FREQ. FIELD NOTES","story-art-caption");art.append(mark);
-  if(step===0){
-    art.append(
-      storyNote("note-back",1,"A VOICE DROP","The garden’s blooming.","0:14",0),
-      storyNote("note-primary",2,"A LITTLE UPDATE","Guess what happened today!","0:22",1),
-      storyNote("note-front",3,"FROM HOME","Miss you already.","0:09",2)
-    );
-  }else if(step===1){
-    const rear=storyNote("broadcast-rear",2,"A VOICE DROP","Here’s my little update.","0:21",1);
-    const ticket=el("div","","broadcast-ticket");
-    const code=el("div","","broadcast-ticket-head");code.append(el("span","FREQ. ORIGINAL","ticket-overline"),el("span","DAILY SHOW","ticket-label"));
-    const freq=el("div","","ticket-frequency");freq.append(el("strong","98.3"),el("span","FM"));
-    const tune=el("div","","ticket-tune");tune.append(el("span","TODAY’S BROADCAST"),editorialWave(0));
-    const faces=el("div","","ticket-faces");faces.append(storyPortrait(1),storyPortrait(2),storyPortrait(3),el("span","Made of little moments."));
-    ticket.append(code,freq,tune,faces);art.append(rear,ticket);
-  }else{
-    art.append(storyNote("reply-rear",1,"PRIVATE REPLY","Thinking of you.","0:12",2),
-      storyNote("reply-front",3,"JUST BETWEEN US","That made my day.","0:08",1));
-    const seal=el("span","","private-seal");seal.append(icon(Reply,17),el("span","ONLY YOU TWO"));art.append(seal);
-  }
+  voiceStories[step].slice(0,compact?2:3).forEach((note,i)=>art.append(voiceBubble(i,note.portrait,note.quote,note.time)));
   return art;
 }
 function attachStorySwipe(art:HTMLElement,onAdvance:(direction:number)=>void){
@@ -1475,7 +1520,9 @@ function finishIntro(mode:"signin"|"guide"){
 }
 function showIntro(index=0,mode:"signin"|"guide"="signin"){
   index=Math.min(storySteps.length-1,Math.max(0,index));const step=storySteps[index];
-  const {content,foot,frame,copy,top}=shell("intro",step.title,step.description,step.label);
+  const {content,foot,frame,copy,top,heading}=shell("intro",step.title,step.description);
+  const accent=["little things.","One frequency.","close."][index];
+  heading.replaceChildren(document.createTextNode(step.title.slice(0,-accent.length)),el("span",accent,"intro-accent"));
   frame.dataset.step=String(index);
   foot.remove();
   const brand=el("div","","intro-brand");
@@ -1496,7 +1543,7 @@ function showIntro(index=0,mode:"signin"|"guide"="signin"){
   });
   const cta=action(index===storySteps.length-1?(mode==="guide"?"Back to radio":"Get started"):"Next",()=>index===storySteps.length-1?finishIntro(mode):showIntro(index+1,mode),undefined,"primary story-cta");
   cta.append(icon(ChevronRight,20));
-  footer.append(dots,cta);
+  footer.append(dots,el("p","A private station, just for your family.","intro-privacy"),cta);
   content.append(footer);
 }
 function showSignedOut(){
@@ -1650,11 +1697,12 @@ function showCreateStation(){
   const freq=input("98.3","number");freq.min="88";freq.max="108";freq.step=".1";
   const alarm=input("20:00","time"), lang=language("en-IN");
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
+  const creationRequest=crypto.randomUUID();
   sessionForm(content,[field("Your display name",display),field("Station name",name),field("FM frequency",freq),field("Daily broadcast",alarm),field("Broadcast language",lang)],"Create station",async()=>{
     const currentEpoch=sessionEpoch;
     if(!display.value.trim()||!name.value.trim())throw new ApiError("Enter a display name and station name.",422);
     await api("profile",form("name",display.value.trim()));
-    const id=await api("stations",{name:name.value.trim(),freq:Number(freq.value),zone,alarm:alarm.value,lang:lang.value});
+    const id=await api("stations",{name:name.value.trim(),freq:Number(freq.value),zone,alarm:alarm.value,lang:lang.value,request_id:creationRequest});
     if(currentEpoch!==sessionEpoch)return;
     await finishStation(id);
   });
@@ -1662,7 +1710,7 @@ function showCreateStation(){
 }
 function showJoinStation(){
   const {content,top,copy}=shell("join","Join the family.","Use the private invitation your family shared with you.","Join station");
-  addShellBack(top,()=>showStationStart());
+  addShellBack(top,()=>{if(data.stations.length){localStorage.removeItem("invite");resumeInviteError="";revealRadio();}else showStationStart();});
   const ticket=el("div","","editorial-notice join-ticket"),badge=el("span","","notice-icon");badge.append(icon(UserPlus,24));
   const info=el("div");info.append(el("strong","Private invitation"),el("small",storedInvite()?"Invitation ready to accept":"Join with a link or code"));ticket.append(badge,info);content.insertBefore(ticket,copy.nextSibling);
   const display=input(data.name==="Listener"?"":data.name);display.maxLength=32;display.setAttribute("autocomplete","nickname");display.placeholder="Your name";
@@ -1727,7 +1775,7 @@ window.addEventListener("freq-host-hidden",onBackground);
 function revealRadio(){
   shellCleanup();shellCleanup=()=>{};shellAnimation?.cancel();++shellSeq;
   sessionShell.replaceChildren();
-  root.dataset.session="ready";root.dataset.freqscreen="radio";root.dataset.mode="home";
+  root.dataset.session="ready";setView("radio");root.dataset.mode="home";
   connection(false);window.scrollTo({top:0,behavior:"auto"});
   if(!reducedMotion())ui("main").animate([{opacity:0,transform:"translateY(4px)"},{opacity:1,transform:"translateY(0)"}],{duration:280,easing:"cubic-bezier(.2,.78,.26,1)",fill:"none"});
   if(!s)showStationStart();
@@ -1781,10 +1829,9 @@ async function enterAccount(identity:string){
       if(epoch!==sessionEpoch)return;
       const before=result.stations.length,invite=storedInvite();
       let joined=false;resumeInviteError="";
-      // A new hosted listener can accept an invitation and enter their name
-      // together on one dedicated screen. Returning listeners and the local
-      // demo retain the existing immediate invite-link behavior.
-      if(invite&&!(auth&&!before)){
+      // Hosted invitations are explicit even for an existing member/account.
+      // Only the local synthetic demo retains automatic link acceptance.
+      if(invite&&!auth){
         try{
           const id=await api("invites/redeem",form("token",invite));
           if(epoch!==sessionEpoch)return;
@@ -1806,7 +1853,8 @@ async function enterAccount(identity:string){
       const savedEpisode=!joined&&saved&&saved.station===sid?selected?.episodes.find(e=>e.id===saved.episode&&e.status==="ready"):undefined;
       if(savedEpisode)eid=savedEpisode.id;
       render(savedEpisode?saved?.position:0);
-      if(!result.stations.length){if(storedInvite())showJoinStation();else showStationStart();}
+      if(auth&&storedInvite())showJoinStation();
+      else if(!result.stations.length){if(storedInvite())showJoinStation();else showStationStart();}
       else if(auth&&joined&&!before)showFirstGuide();
       else {revealRadio();if(resumeInviteError)message(resumeInviteError);}
       schedulePoll();
@@ -1839,8 +1887,13 @@ async function init(){
     authSubscription?.unsubscribe();authSubscription=undefined;
     auth?.auth.stopAutoRefresh();
     auth=undefined;
-    if(config.url){
-      if(typeof config.url!=="string"||typeof config.key!=="string"||!config.key)throw new Error("Invalid configuration");
+    aiConfigured=typeof config.ai_configured==="boolean"?config.ai_configured:undefined;
+    const local=["127.0.0.1","localhost","[::1]","::1"].includes(location.hostname)&&location.protocol==="http:";
+    const mode=config.mode??(config.url?"hosted":local&&!config.key?"demo":undefined);
+    if(mode==="hosted"){
+      if(typeof config.url!=="string"||typeof config.key!=="string"||!config.key||config.key.startsWith("sb_secret_"))throw new Error("Invalid configuration");
+      const endpoint=new URL(config.url);
+      if((endpoint.protocol!=="https:"&&!(local&&endpoint.origin===location.origin))||endpoint.username||endpoint.password||endpoint.pathname!=="/"||endpoint.search||endpoint.hash)throw new Error("Invalid configuration");
       auth=createClient(config.url,config.key);
       const instance=auth;
       let initialized=false;
@@ -1860,6 +1913,7 @@ async function init(){
       if(verified.session)await enterAccount(verified.session.user.id);
       else showSignedOut();
     }else{
+      if(mode!=="demo"||!local||config.url||config.key)throw new Error("Invalid local demo configuration");
       if(localStorage.getItem("freqSignedOut")==="1"){showDemoWelcome();return;}
       localStorage.freqToken ||= crypto.randomUUID();
       await enterAccount("demo:"+localStorage.freqToken);

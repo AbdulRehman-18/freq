@@ -22,19 +22,39 @@ MAX_TRANSCRIPT_CHARS = 8000
 MAX_TRANSLATION_CHUNK = 1800
 # Up to 24 drops, normally 3–6 calls each; fail closed to original speech.
 MAX_AI_CALLS_PER_EPISODE = 144
+LEASE_SECONDS = 300
+AI_BACKOFF_SECONDS = 900
+AI_BLOCKED_UNTIL = 0.0
+
+
+def heartbeat(q,now):
+    q("insert into service_status values ('worker',:now,'online') on conflict(name) do update set updated=excluded.updated,status=excluded.status",now=now)
+
+
+def renew_lease(e):
+    now=time.time()
+    with transaction() as q:
+        active=q("update episodes set lease=:later where id=:e and revision=:r and attempts=:a and status='working' returning id",
+                 later=now+LEASE_SECONDS,e=e["id"],r=e["revision"],a=e["attempts"])
+        if active:heartbeat(q,now)
+        return bool(active)
+
 
 
 def call(e, path, **args):
-    if e.get("_sarvam_blocked"):
+    global AI_BLOCKED_UNTIL
+    if not KEY or e.get("_sarvam_blocked") or time.monotonic()<AI_BLOCKED_UNTIL:
         return {}
     for i in range(3):
+        now=time.time()
         with transaction() as q:
             if not q(
-                "update episodes set calls=calls+1 where id=:e and revision=:r and attempts=:a and status='working' and calls<:limit returning id",
+                "update episodes set calls=calls+1,lease=:later where id=:e and revision=:r and attempts=:a and status='working' and calls<:limit returning id",
                 e=e["id"],
-                r=e["revision"], a=e["attempts"], limit=MAX_AI_CALLS_PER_EPISODE,
+                r=e["revision"], a=e["attempts"], limit=MAX_AI_CALLS_PER_EPISODE,later=now+LEASE_SECONDS,
             ):
                 return {}
+            heartbeat(q,now)
         try:
             res = httpx.post(
                 "https://api.sarvam.ai/" + path,
@@ -49,6 +69,7 @@ def call(e, path, **args):
                 # An expired/rejected key or empty prepaid balance cannot be
                 # recovered by repeatedly requesting another family clip.
                 e["_sarvam_blocked"]=True
+                AI_BLOCKED_UNTIL=time.monotonic()+AI_BACKOFF_SECONDS
                 return {}
             if res.status_code < 500 and res.status_code != 429:
                 return {}
@@ -193,6 +214,8 @@ def host(e, d, cap, lang, index):
 
 
 def produce(e):
+    if not renew_lease(e):
+        return
     with transaction(write=False) as q:
         ds = q(
             "select d.*,p.name from drops d join profiles p on d.author=p.id join members m on m.person=d.author and m.station=d.station where episode=:e order by d.created,d.id",
@@ -203,6 +226,8 @@ def produce(e):
     parts = []
     spoken = 0
     for i, d in enumerate(ds):
+        if not renew_lease(e):
+            return
         raw = obj(d["audio"])
         cap = captions(e, d, raw, lang)
         line, voice = host(e, d, cap, lang, i) if spoken < 20 * 48000 else ("", b"")
@@ -228,13 +253,17 @@ def produce(e):
                 "start": len(pcm) / 48000,
                 "end": (len(pcm) + len(raw)) / 48000,
                 "captions": cap,
-                "host": line,
             }
         )
         pcm.extend(raw)
     if not parts:
         raise ValueError("Empty episode")
-    k = save(convert(pcm, True))
+    if not renew_lease(e):
+        return
+    encoded=convert(pcm,True)
+    if not renew_lease(e):
+        return
+    k=save(encoded)
     with transaction() as q:
         if q(
             """update episodes set status='ready', audio=:k,manifest=:m where id=:e and revision=:r and status='working' and attempts=:a returning id""",
@@ -259,17 +288,17 @@ def produce(e):
 def tick(schedule=True):
     clean()
     with transaction() as q:
-        q("insert into service_status values ('worker',:now,'online') on conflict(name) do update set updated=excluded.updated,status=excluded.status",now=time.time())
+        heartbeat(q,time.time())
         q("update episodes set status='failed',lease=0 where status='working' and lease<:t and attempts>=3",t=time.time())
         if schedule:
-            for s in q("select * from stations"):
-                queue(q, s)
+            for s in q("select s.* from stations s where exists(select 1 from drops d where d.station=s.id and d.episode is null) order by s.id"):
+                queue(q,s)
         rows = q(
             """update episodes set status='working',attempts=attempts+1,lease=:later
-         where id=(select id from episodes where status in ('queued','working') and lease<:now and attempts<3 order by day limit 1)
-         and lease<:now returning *""",
+         where id=(select id from episodes where status in ('queued','working') and lease<:now and attempts<3 order by day,id limit 1)
+         and status in ('queued','working') and attempts<3 and lease<:now returning *""",
             now=time.time(),
-            later=time.time() + 1800,
+            later=time.time() + LEASE_SECONDS,
         )
     if rows:
         e = rows[0]

@@ -163,12 +163,14 @@ def test_mixed_consent_daily_show(monkeypatch):
 
     monkeypatch.setattr(worker, "call", provider)
     monkeypatch.setattr(worker, "KEY", "dummy")
-    worker.tick()
-    e = host.get(base + "/episodes").json()[0]["id"]
+    e = host.post(base+"/episodes").json()
+    worker.tick(False)
+    assert host.get(base+"/episodes").json()[0]["id"]==e
     parts = api.json.loads(host.get("/episodes/" + e).json()["manifest"])
     assert [p["id"] for p in parts] == ["host-" + opted, opted, private]
     assert parts[1]["captions"] == {"en-IN":"A fictional greeting","hi-IN":"नमस्ते"}
     assert parts[2]["captions"] == {}
+    assert "host" not in parts[1] and "host" not in parts[2]
     assert parts[1]["end"] == parts[2]["start"]
     assert sent == [
         "speech-to-text",
@@ -196,7 +198,7 @@ def test_configuration_and_request_boundary():
     assert storage_headers("sb_secret_dummy") == {"apikey":"sb_secret_dummy"}
     assert storage_headers("old.jwt.key")["Authorization"] == "Bearer old.jwt.key"
     c = account()
-    assert c.get("/config").json() == {"url":"","key":""}
+    assert c.get("/config").json() == {"mode":"demo","url":"","key":"","ai_configured":False}
     assert c.get("/state",headers={"host":"evil.invalid"}).status_code == 403
     assert c.post("/profile",headers={"Origin":"https://evil.invalid"},data={"name":"A"}).status_code == 403
     assert c.post("/profile",headers={"x-freq":""},data={"name":"A"}).status_code == 403
@@ -310,7 +312,7 @@ def test_hosted_auth_and_private_storage_contract(monkeypatch):
     state=c.get("/state").json()
     assert state["id"]==identity and state["stations"]==[]
     assert observed[-1][1]=={"apikey":"sb_publishable_dummy","Authorization":"Bearer allowed-jwt"}
-    assert c.get("/config").json()=={"url":"https://example.invalid","key":"sb_publishable_dummy"}
+    assert c.get("/config").json()=={"mode":"hosted","url":"https://example.invalid","key":"sb_publishable_dummy","ai_configured":False}
     api.verify_private_bucket()
     identifier=uuid4().hex
     api.obj(identifier,"POST",b"fixture")
@@ -389,6 +391,7 @@ def test_all_supported_language_workflows_and_cost_bounded_cache(monkeypatch):
     assert len(LANGS)==11 and "od-IN" in LANGS and "or-IN" not in LANGS
     assert len(set(LANGS))==11
     monkeypatch.setattr(worker,"KEY","fictional-test-key")
+    monkeypatch.setattr(worker,"AI_BLOCKED_UNTIL",0.0)
     for i,source in enumerate(LANGS):
         selected=LANGS[(i+1)%len(LANGS)]
         client=account()
@@ -463,3 +466,164 @@ def test_sarvam_attempt_budget_and_quota_failure_stop(monkeypatch):
     with api.transaction() as q:
         row=q("select calls from episodes where id=:e",e=eid)[0];assert row['calls']==1
         q("update episodes set status='failed',lease=0 where id=:e",e=eid)
+
+
+def test_station_creation_idempotency_and_valid_names():
+    owner,other=account(),account()
+    rid=uuid4().hex
+    payload=dict(name="  Fixture Family  ",freq=99.9,zone="UTC",alarm="20:00",lang="en-IN",request_id=rid)
+    first=owner.post("/stations",json=payload);assert first.is_success
+    sid=first.json()
+    assert owner.post("/stations",json=payload).json()==sid
+    assert owner.post("/stations",json={**payload,"name":"Different retry content"}).json()==sid
+    rows=[s for s in owner.get("/state").json()["stations"] if s["id"]==sid]
+    assert len(rows)==1 and rows[0]["name"]=="Fixture Family" and len(rows[0]["members"])==1
+    other_id=other.post("/stations",json=payload).json();assert other_id!=sid
+    assert owner.post("/stations",json={**payload,"request_id":uuid4().hex,"name":"   "}).status_code==422
+    assert owner.post("/profile",data={"name":" \t "}).status_code==422
+    assert owner.post("/profile",data={"name":"  Fictional Host "}).is_success
+    assert owner.get("/state").json()["name"]=="Fictional Host"
+
+
+def test_invitation_exhaustion_idempotence_revocation_and_stale_remove():
+    owner,guest,stranger=account(),account(),account()
+    sid=station(owner);base=f"/stations/{sid}"
+    token=owner.post(base+"/invites").json()
+    with api.transaction() as q:q("update invites set remaining=1 where token=:t",t=api.digest(token))
+    assert guest.post("/invites/redeem",data={"token":token}).json()==sid
+    assert guest.post("/invites/redeem",data={"token":token}).json()==sid
+    assert stranger.post("/invites/redeem",data={"token":token}).status_code==403
+    with api.transaction(write=False) as q:assert q("select remaining from invites where token=:t",t=api.digest(token))[0]["remaining"]==0
+    assert owner.delete(base+"/invites/"+api.digest(token)).is_success
+    assert guest.post("/invites/redeem",data={"token":token}).status_code==403
+    replacement=owner.post(base+"/invites").json()
+    assert owner.delete(base+"/members/"+uuid4().hex).status_code==404
+    assert stranger.post("/invites/redeem",data={"token":replacement}).json()==sid
+    assert owner.delete(base+"/membership").status_code==409
+
+
+def test_station_schedule_catchup_cutoff_and_one_episode_per_local_day():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    c=account()
+    s=c.post("/stations",json=dict(name="Schedule fixture",freq=98.1,zone="UTC",alarm="20:00",lang="en-IN")).json()
+    base=f"/stations/{s}"
+    early=send(c,base+"/drops").json();late=send(c,base+"/drops").json()
+    utc=ZoneInfo("UTC")
+    with api.transaction() as q:
+        station_row=q("select * from stations where id=:s",s=s)[0]
+        q("update drops set created=:t where id=:d",t=datetime(2027,1,1,19,59,tzinfo=utc).timestamp(),d=early)
+        q("update drops set created=:t where id=:d",t=datetime(2027,1,1,20,1,tzinfo=utc).timestamp(),d=late)
+        wake=datetime(2027,1,2,9,tzinfo=utc)
+        eid=api.queue(q,station_row,now=wake)
+        assert eid and api.queue(q,station_row,now=wake)==eid
+        assert q("select day from episodes where id=:e",e=eid)[0]["day"]=="2027-01-01"
+        assert q("select episode from drops where id=:d",d=early)[0]["episode"]==eid
+        assert q("select episode from drops where id=:d",d=late)[0]["episode"] is None
+        second=api.queue(q,station_row,now=datetime(2027,1,2,21,tzinfo=utc))
+        assert second and second!=eid
+        assert q("select day from episodes where id=:e",e=second)[0]["day"]=="2027-01-02"
+        assert q("select episode from drops where id=:d",d=late)[0]["episode"]==second
+        # Keep simulated future jobs from leaking into other test cases.
+        q("update episodes set status='failed' where station=:s",s=s)
+    from datetime import timezone
+    local={"zone":"America/New_York","alarm":"02:30"}
+    before=api.due_broadcast(local,now=datetime(2027,3,14,7,20,tzinfo=timezone.utc))
+    after=api.due_broadcast(local,now=datetime(2027,3,14,7,31,tzinfo=timezone.utc))
+    assert before[0]=="2027-03-13" and after[0]=="2027-03-14"
+
+
+def claim_fixture(eid):
+    with api.transaction() as q:
+        return q("update episodes set status='working',attempts=attempts+1,lease=:l where id=:e returning *",e=eid,l=api.time.time()+worker.LEASE_SECONDS)[0]
+
+
+def test_withdraw_consent_invalidates_old_audio_and_rebuilds_originals(monkeypatch):
+    owner,guest=account(),account();sid=station(owner);base=f"/stations/{sid}"
+    consented=send(owner,base+"/drops",ai=True).json()
+    private=send(owner,base+"/drops").json()
+    eid=owner.post(base+"/episodes").json();assert eid
+    requests=[]
+    def provider(e,path,**kwargs):
+        requests.append(path)
+        if path=="speech-to-text":return {"transcript":"A fictional sentence"}
+        if path=="translate":return {"translated_text":"Synthetic caption"}
+        if path=="v2/chat/completions":return {}
+        if path=="text-to-speech":return {"audios":[worker.base64.b64encode(sample).decode()]}
+        raise AssertionError(path)
+    monkeypatch.setattr(worker,"KEY","fixture")
+    monkeypatch.setattr(worker,"call",provider)
+    initial=claim_fixture(eid);worker.produce(initial)
+    assert owner.get("/audio/"+eid).is_success and requests
+    assert guest.post("/drops/"+consented+"/withdraw-consent",json={}).status_code==403
+    assert owner.post("/drops/"+consented+"/withdraw-consent",json={}).is_success
+    assert owner.get("/audio/"+eid).status_code==403
+    with api.transaction(write=False) as q:
+        latest=q("select status,revision,audio from episodes where id=:e",e=eid)[0]
+        drop=q("select consent,captions,original from drops where id=:d",d=consented)[0]
+    assert latest==dict(status="queued",revision=initial["revision"]+1,audio=None)
+    assert drop["consent"]==0 and drop["captions"]=="{}" and api.obj(drop["original"])==sample
+    assert owner.post("/drops/"+consented+"/withdraw-consent",json={}).is_success
+    with api.transaction(write=False) as q:assert q("select revision from episodes where id=:e",e=eid)[0]["revision"]==latest["revision"]
+    requests.clear();worker.produce(claim_fixture(eid))
+    result=owner.get("/episodes/"+eid).json()
+    parts=api.json.loads(result["manifest"])
+    assert [p["id"] for p in parts]==[consented,private]
+    assert all(p["captions"]=={} and "host" not in p for p in parts)
+    assert requests==[] and owner.get("/audio/"+eid).is_success
+
+
+def test_reply_sender_deletion_and_member_leave_privacy(monkeypatch):
+    owner,guest,outsider=account(),account(),account()
+    sid=station(owner);base=f"/stations/{sid}"
+    old=owner.post(base+"/invites").json()
+    assert guest.post("/invites/redeem",data={"token":old}).json()==sid
+    source=send(owner,base+"/drops").json();eid=owner.post(base+"/episodes").json()
+    monkeypatch.setattr(worker,"KEY",None)
+    worker.produce(claim_fixture(eid))
+    req=uuid4().hex
+    reply=send(guest,"/segments/"+source+"/replies",req,True).json()
+    assert owner.get("/audio/"+reply).is_success
+    assert outsiders_status(outsider,reply)==403
+    assert owner.delete("/replies/"+reply).status_code==403
+    assert guest.delete("/replies/"+reply).is_success
+    assert guest.get("/audio/"+reply).status_code==403
+    assert owner.get("/audio/"+reply).status_code==403
+    assert send(guest,"/segments/"+source+"/replies",req).status_code==409
+    own=send(guest,base+"/drops").json()
+    assert guest.delete(base+"/membership").is_success
+    assert guest.get(base+"/episodes").status_code==403
+    assert guest.get("/audio/"+eid).status_code==403
+    assert guest.post("/invites/redeem",data={"token":old}).status_code==403
+    assert owner.get("/audio/"+eid).is_success
+    assert all(d["id"]!=own for s in owner.get("/state").json()["stations"] for d in s["drops"])
+    with api.transaction(write=False) as q:assert not q("select id from drops where id=:d",d=own)
+    new=owner.post(base+"/invites").json();assert guest.post("/invites/redeem",data={"token":new}).json()==sid
+
+
+def outsiders_status(client,reply):
+    return client.get("/audio/"+reply).status_code
+
+
+def test_renewable_lease_and_unspoken_failed_ai_host(monkeypatch):
+    c=account();sid=station(c);base=f"/stations/{sid}"
+    d=send(c,base+"/drops",ai=True).json();eid=c.post(base+"/episodes").json()
+    e=claim_fixture(eid)
+    with api.transaction() as q:q("update episodes set lease=0 where id=:e",e=eid)
+    assert worker.renew_lease(e)
+    with api.transaction(write=False) as q:
+        assert q("select lease from episodes where id=:e",e=eid)[0]["lease"]>api.time.time()+200
+        assert q("select status from service_status where name='worker'")[0]["status"]=="online"
+    calls=[]
+    def unavailable(e,path,**args):
+        calls.append(path)
+        if path=="speech-to-text":return {"transcript":"Fictional actual caption"}
+        if path=="translate":return {"translated_text":"Fictional translated caption"}
+        return {} # TTS unavailable, never display hypothetical host words.
+    monkeypatch.setattr(worker,"KEY","fixture")
+    monkeypatch.setattr(worker,"call",unavailable)
+    worker.produce(e)
+    parts=api.json.loads(c.get("/episodes/"+eid).json()["manifest"])
+    assert len(parts)==1 and parts[0]["id"]==d and "host" not in parts[0]
+    assert parts[0]["captions"]["en-IN"]=="Fictional actual caption"
+    assert "text-to-speech" in calls and not worker.renew_lease(e)
