@@ -435,22 +435,20 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
  .reel{animation:none!important}
 }
 
-/* Approved FREQ. photographic component kit.
-   Source assets are individual hardware crops, not the composited phone screen.
-   Screen digits, names, transport, membership, label dates and navigation are live. */
+/* FREQ instrument proportions, with live 3D geometry and a code-native fallback. */
 :root{--bg:#000;--ink:#f8f7f3;--muted:#a6a39e;--orange:#ff870a;--lime:#b9e66f;--surface:#0f0f0f;--rule:#262626}
 .root{background:#000}
 .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .root .header{display:flex;justify-content:space-between;align-items:center;width:min(calc(100% - 48px),990px);height:78px;margin:0 auto;padding:0;border:0;gap:22px;background:#000}
 .head-content{display:flex;align-items:center;gap:14px;flex:1;max-width:560px;min-width:0}
-.root .logo{background:url("/fonts/concept/wordmark.png") center/contain no-repeat;width:144px;min-height:44px;flex:none;font-size:0;transform:none;margin:0}
+.root .logo{background:none;width:144px;min-height:44px;flex:none;font-size:0;transform:none;margin:0}
 .root .logo b{display:none}
 .root .station{display:flex;align-items:center;justify-content:flex-start;flex:1;gap:8px;padding:0 0 0 14px;min-height:30px;white-space:nowrap;overflow:visible;border-left:1px solid #313131;color:#f5f5f5;font:700 13px Inter,sans-serif;letter-spacing:0;text-align:left;margin:0;line-height:1.1}
 .root .station::before{content:"";height:9px;width:9px;flex:none;border-radius:50%;background:#ff870a}
 .root .group{display:flex;align-items:center;gap:8px}
 .root .members,.root .settings{display:block;width:44px;height:44px;min-width:44px;min-height:44px;border:0;border-radius:0;padding:0;background-color:transparent;background-size:58% auto;background-repeat:no-repeat;background-position:center;font-size:0}
-.root .members{background-image:url("/fonts/concept/members.png")}
-.root .settings{background-image:url("/fonts/concept/settings.png")}
+.root .members{}
+.root .settings{}
 .root .settings svg{display:none}
 .root .nav{width:min(350px,42%);display:grid;padding:0;gap:0;grid-template-columns:repeat(3,minmax(0,1fr));background:#000;border:0;border-radius:0;box-shadow:none;backdrop-filter:none;flex:none}
 .root .nav::before{content:none!important;display:none!important}
@@ -460,10 +458,10 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .root .nav button[aria-current="page"] svg{animation:tab-select 250ms var(--ease) both}
 @keyframes tab-select{from{transform:scale(.89) translateY(2px);opacity:.72}to{transform:scale(1) translateY(0);opacity:1}}
 .root .main{width:min(calc(100% - 48px),990px);margin:10px auto 24px;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);grid-template-areas:"case schedule-card" "case cassette" "player broadcast-controls" "transcript transcript" "account account";display:grid;align-items:start;gap:18px}
-.root .case{grid-area:case;position:relative;isolation:isolate;container-type:inline-size;aspect-ratio:953/450;min-height:0;width:100%;padding:0;gap:0;display:block;border:0;border-radius:0;background:url("/fonts/concept/chassis.png") center/100% 100% no-repeat;box-shadow:none;overflow:visible}
+.root .case{grid-area:case;position:relative;isolation:isolate;container-type:inline-size;aspect-ratio:953/450;min-height:0;width:100%;padding:0;gap:0;display:block;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .case::before,.case>.screw,.case .chassis{display:none}
 .case .rack{position:absolute;inset:0;display:block;gap:0;pointer-events:none}
-.case .screen{position:absolute;left:4.827%;top:8.667%;width:58.762%;height:60.444%;display:block;padding:0;border:0;min-height:0;border-radius:0;background:url("/fonts/concept/lcd-bezel.png") center/100% 100% no-repeat;box-shadow:none;pointer-events:auto;overflow:hidden}
+.case .screen{position:absolute;left:4.827%;top:8.667%;width:58.762%;height:60.444%;display:block;padding:0;border:0;min-height:0;border-radius:0;background:none;box-shadow:none;pointer-events:auto;overflow:hidden}
 .root .case .lcd{position:absolute;left:2.6%;right:2.8%;top:5.6%;bottom:6.1%;height:auto;min-height:0;flex:none;display:flex;flex-direction:column;gap:1.2cqw;justify-content:space-between;border-radius:8%/17%;border:0;background:radial-gradient(ellipse at 51% 43%,#131805 0%,#0b1001 78%,#080c00 100%);box-shadow:inset 0 0 6px #070900;padding:2.2cqw 3.1cqw 1.4cqw 4.45cqw;color:#b9ec76;font-family:Mono,monospace;overflow:hidden}
 .case .lcd::after{background:repeating-linear-gradient(0deg,transparent 0 2px,#00000012 2px 3px);opacity:.35}
 .case .display{display:flex;align-items:flex-end;gap:0;min-width:0;height:8.3cqw;flex:none}
@@ -479,14 +477,14 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .case .scale::before{content:"";top:-.8cqw;width:.72cqw;height:3.8cqw;left:clamp(0%,var(--freq,50%),100%);background:#ff8e04;border-radius:2px;box-shadow:0 0 .6cqw #ff8e0480}
 .root .case .tuner{position:absolute;left:64.113%;top:8.444%;width:32.319%;height:63.111%;display:block;gap:0;padding:0;font-size:0;pointer-events:auto}
 .root .case .tuner> :not(.dial){display:none}
-.root .case .dial{display:block;position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border:0;border-radius:0;background:url("/fonts/concept/dial-surround.png") center/100% 100% no-repeat;box-shadow:none;touch-action:none;cursor:grab;filter:none;overflow:visible}
-.root .case .dial i{position:absolute;left:5.52%;top:5.99%;width:87.66%;height:92.96%;border-radius:50%;clip-path:ellipse(49.4% 49.1%);background:url("/fonts/concept/dial-face.png") center/100% 100% no-repeat;box-shadow:none;transform-origin:center;transition:transform 230ms var(--ease);pointer-events:none}
+.root .case .dial{display:block;position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border:0;border-radius:0;background:none;box-shadow:none;touch-action:none;cursor:grab;filter:none;overflow:visible}
+.root .case .dial i{position:absolute;left:5.52%;top:5.99%;width:87.66%;height:92.96%;border-radius:50%;clip-path:ellipse(49.4% 49.1%);background:none;box-shadow:none;transform-origin:center;transition:transform 230ms var(--ease);pointer-events:none}
 .case .dial i::after{content:none}
 .root .case .keys{position:absolute;inset:0;width:100%;height:100%;display:block;padding:0;gap:0;background:transparent;border:0;box-shadow:none;border-radius:0;pointer-events:none}
 .root .case .keys button{position:absolute;display:flex;min-height:0;border:0;border-radius:0;padding:0;gap:0;flex-direction:row;box-shadow:none;text-shadow:0 1px 2px #000;background-size:100% 100%;background-position:center;background-repeat:no-repeat;background-color:transparent;pointer-events:auto;transition:transform 110ms ease,filter 110ms ease}
-.root .case .keys .record{left:12.382%;top:71.111%;width:30.640%;height:22.667%;background-image:url("/fonts/concept/record-key.png");padding-left:10.1cqw;color:#f7f5f0;font:700 3cqw Inter,sans-serif;letter-spacing:0}
+.root .case .keys .record{left:12.382%;top:71.111%;width:30.640%;height:22.667%;padding-left:10.1cqw;color:#f7f5f0;font:700 3cqw Inter,sans-serif;letter-spacing:0}
 .root .case .keys .record svg{display:none}
-.root .case .keys .play{left:52.256%;top:71.333%;width:31.165%;height:22.889%;background-image:url("/fonts/concept/play-key.png");font-size:0;color:#f8f2e4}
+.root .case .keys .play{left:52.256%;top:71.333%;width:31.165%;height:22.889%;font-size:0;color:#f8f2e4}
 .root .case .keys .play svg{width:4.5cqw;height:4.5cqw;fill:#f8f2e4;stroke:#f8f2e4;stroke-width:1.6px;filter:drop-shadow(0 1px 1px #000)}
 .root .case .keys button:active,.playing .case .keys .play{transform:translateY(1px);box-shadow:none;filter:brightness(1.07)}
 .root .case .keys .play:focus-visible,.root .case .keys .record:focus-visible,.root .case .dial:focus-visible{outline:2px solid #ff9c27;outline-offset:-4px;border-radius:12px}
@@ -495,21 +493,21 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .root .schedule-members{justify-content:space-evenly;gap:7px;border-left:1px solid #292929;padding-left:8px;display:flex;align-items:flex-start;min-width:0}
 .root .member-face{display:flex;flex:1;min-width:0;flex-direction:column;align-items:center;gap:4px;max-width:56px}
 .root .member-avatar{margin:0;width:43px;height:43px;flex:none;border:0;border-radius:50%;background-color:#34312e;color:#f6eee0;display:grid;place-items:center;font:700 13px Inter,sans-serif;box-shadow:none;background-size:cover;background-position:center}
-.root .member-avatar.portrait-1{background-image:url("/fonts/concept/portrait-1.png")}
-.root .member-avatar.portrait-2{background-image:url("/fonts/concept/portrait-2.png")}
-.root .member-avatar.portrait-3{background-image:url("/fonts/concept/portrait-3.png")}
+.root .member-avatar.portrait-1{}
+.root .member-avatar.portrait-2{}
+.root .member-avatar.portrait-3{}
 .root .member-label{font-size:10px;line-height:1.1;font-weight:500;color:#f5f4f1;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .root .cassette-card{grid-area:cassette;display:flex;flex-direction:column;gap:7px;min-width:0;background:transparent;border:0;padding:0 12px;border-radius:0}
 .root .cassette-card .door{display:flex;flex-direction:column;align-items:stretch;gap:0;background:#171614;border:1px solid #544c3e;border-radius:15px;padding:0;box-shadow:inset 0 0 0 3px #211f1b,0 2px 5px #000;min-height:0;overflow:hidden;width:100%}
 .root .cassette-card .door::after{content:none}
-.root .cassette-plate{display:block;flex:none;width:100%;aspect-ratio:888/106;background:url("/fonts/concept/cassette-header.png") center/100% 100% no-repeat;font-size:0}
+.root .cassette-plate{display:block;flex:none;width:100%;aspect-ratio:888/106;background:none;font-size:0}
 .root .cassette-card .tape{display:flex;flex-direction:column;gap:8px;min-height:0;border:0;border-radius:0;box-shadow:inset 0 1px 0 #84755e22;background:linear-gradient(130deg,#292622,#14130f 70%,#26231f);padding:5px 13px 11px;color:#d9c8a8}
 .root .cassette-card .label{display:none}
-.root .cassette-card .window{display:block;position:relative;width:97%;height:auto;aspect-ratio:244/50;align-self:center;gap:0;padding:0;border:1px solid #605442;border-radius:4px;background:url("/fonts/concept/cassette-window.png") center/100% 100% no-repeat;box-shadow:inset 0 0 4px #000}
+.root .cassette-card .window{display:block;position:relative;width:97%;height:auto;aspect-ratio:244/50;align-self:center;gap:0;padding:0;border:1px solid #605442;border-radius:4px;background:none;box-shadow:inset 0 0 4px #000}
 .root .cassette-card .window .spool{display:none}
-.root .cassette-card .window .reel{position:absolute;top:0;width:19.67%;height:96%;background:url("/fonts/concept/reel-left.png") center/100% 100% no-repeat;border-radius:50%;box-shadow:none;clip-path:circle(48%)}
+.root .cassette-card .window .reel{position:absolute;top:0;width:19.67%;height:96%;background:none;border-radius:50%;box-shadow:none;clip-path:circle(48%)}
 .root .cassette-card .window .reel:first-child{left:14.75%}
-.root .cassette-card .window .reel:last-child{left:72.13%;background-image:url("/fonts/concept/reel-right.png")}
+.root .cassette-card .window .reel:last-child{left:72.13%;}
 .root .cassette-card .tapefoot{color:#c1b097;font:500 9px Mono,monospace;letter-spacing:1px}
 .root .cassette-meta{font-size:11px;padding:0 2px;color:#a5a19a;gap:7px}
 .root .cassette-meta .archive-link{font:700 11px Inter,sans-serif;color:#f6f5f2;white-space:nowrap;min-height:30px;padding:4px 0}
@@ -526,7 +524,7 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .root .account .profile{width:40px;height:40px}
 .root dialog[data-variant="page"]{background:#000}
 .root article .archive-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
-.root article .archive-tile{width:100%;aspect-ratio:411/112;min-height:0;container-type:inline-size;display:block;position:relative;padding:0;background:url("/fonts/concept/archive-cassette.png") center/100% 100% no-repeat;border:0;border-radius:15px;text-align:left;box-shadow:none;color:#201b14}
+.root article .archive-tile{width:100%;aspect-ratio:411/112;min-height:0;container-type:inline-size;display:block;position:relative;padding:0;background:none;border:0;border-radius:15px;text-align:left;box-shadow:none;color:#201b14}
 .root article .archive-tile.archive-current{outline:2px solid #ff870a;outline-offset:1px}
 .archive-print{position:absolute;left:13.2%;top:15%;width:65%;display:flex;align-items:center;gap:10px;white-space:nowrap}
 .root .archive-date{font:italic 900 4.25cqw Inter,sans-serif;letter-spacing:-.15cqw;color:#201810;flex:none}
@@ -594,11 +592,11 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 
 /* Final source-comparison refinements. */
 .root[data-broadcast-busy="false"] .schedule-title{
-  font-size:0;letter-spacing:0;white-space:nowrap;background:url("/fonts/concept/tonight-title.png") left 8px center/calc(100% - 10px) auto no-repeat;min-height:25px
+  font-size:0;letter-spacing:0;white-space:nowrap;background:none;min-height:25px
 }
 .root .case .record::after,.root .case .play::after{content:"";position:absolute;inset:-5px -3px;pointer-events:auto}
 .root .cassette-card .door{border:0;background:#171511;box-shadow:none;overflow:hidden}
-.root .cassette-card .tape{position:relative;width:100%;height:auto;aspect-ratio:411/62;background:url("/fonts/concept/cassette-lower.png") center/100% 100% no-repeat;border:0;padding:0;border-radius:0 0 10px 10px;box-shadow:none}
+.root .cassette-card .tape{position:relative;width:100%;height:auto;aspect-ratio:411/62;background:none;border:0;padding:0;border-radius:0 0 10px 10px;box-shadow:none}
 .root .cassette-card .window{position:absolute;left:6.57%;top:1.61%;width:59.37%;height:80.65%;aspect-ratio:auto;background:none;border:0;box-shadow:none}
 .root .cassette-card .tapefoot{position:absolute;left:68.8%;top:31%;width:13%;font:500 clamp(9px,2.5vw,14px) Mono,monospace;color:#faf8f0;text-align:center;letter-spacing:0}
 .root .home-archive-glyph{position:absolute;left:84.4%;top:0;width:9.6%;height:70%;display:grid;place-items:center;color:#f8f7ee}
@@ -609,7 +607,7 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .root dialog[data-sheet="Cassettes"]{margin-top:20px}
 .root dialog[data-sheet="Station settings"],.root dialog[data-sheet="New station"]{max-width:520px;margin-top:12px}
 .root article .frequency-panel{padding:0;border:0;background:transparent;border-radius:0;gap:8px}
-.frequency-hardware{position:relative;width:100%;aspect-ratio:426/150;background:url("/fonts/concept/settings-radio.png") center/100% 100% no-repeat;container-type:inline-size}
+.frequency-hardware{position:relative;width:100%;aspect-ratio:426/150;background:none;container-type:inline-size}
 .root .frequency-screen{position:absolute;left:7.4%;top:19%;width:54.5%;height:62%;padding:2cqw 2.2cqw;display:flex;flex-direction:column;align-items:center;justify-content:space-around;gap:4px;color:#c3ef88;background:radial-gradient(ellipse,#131705,#0b1001);border-radius:7%/16%}
 .frequency-readout{display:flex;align-items:center;justify-content:space-around;width:100%;gap:2px}
 .root article button.freq-arrow{color:#b9e66f;min-width:31px;min-height:31px;background:none}
@@ -619,7 +617,7 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 .frequency-field input::-webkit-inner-spin-button,.frequency-field input::-webkit-outer-spin-button{appearance:none}
 .root .frequency-name{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#b9e66f;font:700 4.45cqw/1 Mono,monospace;letter-spacing:-.1cqw}
 .root article .settings-knob{position:absolute;left:65.1%;top:11.5%;width:27.9%;height:81%;background:none;border:0;display:block;min-height:0;border-radius:50%;padding:0;touch-action:none}
-.settings-knob i{position:absolute;inset:0;display:block;border-radius:50%;clip-path:ellipse(49% 49%);background:url("/fonts/concept/dial-face.png") center/100% 100% no-repeat;transition:transform 230ms var(--ease);pointer-events:none}
+.settings-knob i{position:absolute;inset:0;display:block;border-radius:50%;clip-path:ellipse(49% 49%);background:none;transition:transform 230ms var(--ease);pointer-events:none}
 .root article .frequency-slider{height:24px;background:#48433b;appearance:none;--track:linear-gradient(to right,#9ea875,#9ea875);height:5px;margin:6px 0}
 .root dialog[data-sheet="Station settings"] article>label,.root dialog[data-sheet="New station"] article>label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);align-items:center;gap:10px;padding:10px 12px;background:#171717;border:1px solid #2a2a2a;border-radius:12px;color:#f3f1ed;font-size:13px}
 .root dialog[data-sheet="Station settings"] article>label input,.root dialog[data-sheet="Station settings"] article>label select,.root dialog[data-sheet="New station"] article>label input,.root dialog[data-sheet="New station"] article>label select{height:39px;padding:7px 9px}
@@ -643,25 +641,19 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 }
 @media(prefers-reduced-motion:reduce){.settings-knob i{transition:none!important}}
 
-/* Live hardware controls. The supplied case image is a material plate;
-   independent buttons/labels/LED/rotor and reels are real controls. */
+/* Live controls and accessible fallback states. */
 .root .members,.root .settings{background-image:none}
 .root .members svg,.root .settings svg{display:block;width:24px;height:24px;stroke-width:2;flex:none}
-/* The brushed steel face is a separate material texture. The entire rotor
-   (including its engraved indicator) rotates, never the surrounding case.
-   This preserves the approved photographic material instead of a moire-like
-   synthetic radial pattern. */
+/* Physical rotor receives actual tuning angle. */
 .root .case .dial i,.settings-knob i{
-  background: url("/fonts/concept/dial-face.png") center/100% 100% no-repeat,
-    conic-gradient(from 24deg,#827966,#d7cdb5,#786e5b,#e5dac0,#756c59,#c8bda4,#827966);
+  background:none;
   border-radius:50%;clip-path:ellipse(49.4% 49.1%);
 }
 .root .case .dial i::after,.settings-knob i::after{content:none}
 .root .case .dial[data-turning="true"] i,.settings-knob[data-turning="true"] i{transition:none;cursor:grabbing}
-/* Physical casing is the approved single hardware material. Only the
-   separate LED lens, text and pressed/focus states change at runtime. */
+/* Record state and button labels remain actual controls. */
 .root .case .keys .record{
-  background-image:url("/fonts/concept/record-key.png");padding-left:10.1cqw;
+  padding-left:10.1cqw;
   gap:0;justify-content:center;font-size:2.95cqw;
 }
 .record-led{
@@ -695,3 +687,134 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
 @media(prefers-reduced-motion:reduce){
  .record-led,.root .case .dial i,.settings-knob i{transition:none!important}
 }
+
+/* Modeled hardware — geometry is drawn by hardware3d.ts. Every interactive
+   target remains HTML above the single-context rendered scene. All fallback
+   materials below are CSS, never image sprites, screenshots or photo crops. */
+.root .logo{display:inline-flex;justify-content:flex-start;width:144px;font:italic 900 39px/1 Inter,sans-serif;letter-spacing:-2.4px;color:#f8f7f3;gap:0;background:none}
+.root .logo b{display:inline;color:inherit;font:inherit}
+.root[data-broadcast-busy="false"] .schedule-title,.root .schedule-title{font:italic 900 clamp(13px,3.65vw,19px)/1.1 Inter,sans-serif;letter-spacing:-.6px;white-space:normal;background:none}
+.root .member-avatar svg{display:block;width:100%;height:100%;border-radius:50%}
+.root .member-avatar.portrait-1,.root .member-avatar.portrait-2,.root .member-avatar.portrait-3{background:none}
+.root .case{border-radius:6.2cqw;background:linear-gradient(150deg,#6f6557,#39332c 14%,#211f1b 56%,#332c25 95%);box-shadow:inset 0 0 0 1px #807466,inset 0 0 0 4px #25221e,inset 0 0 0 5px #665c4c;overflow:hidden}
+.root .case .screen{border-radius:4cqw;background:linear-gradient(155deg,#756b5d,#22211c 35%,#080a07 68%,#70675a);box-shadow:inset 0 0 0 1px #2c241d,0 1px 1px #191611}
+.case>.screw{display:block;width:3.3cqw;height:3.3cqw;top:5.5%;background:radial-gradient(circle,#35322e 0 47%,#8a7a68 49% 55%,#29241e 60% 100%);z-index:1}
+.case>.screw.bl,.case>.screw.br{top:auto;bottom:5.5%}.case>.screw.tl,.case>.screw.bl{left:3.2%}.case>.screw.tr,.case>.screw.br{right:3.2%}.case>.screw::after{content:"+";position:absolute;inset:0;display:grid;place-items:center;color:#0c0b09;font:900 3.2cqw/1 Mono,monospace}
+.root .case .dial{border-radius:50%;background:radial-gradient(circle,#2f2923 0 64%,#0d0c0b 66% 77%,#4c443b 79% 82%,transparent 83%);box-shadow:none}
+.root .case .dial i,.root .settings-knob i{background:repeating-radial-gradient(circle,transparent 0 1px,#1113 1px 2px),conic-gradient(from 36deg,#c6bfb2,#5f5951,#bdb5a6,#544f49,#c6bfb2);box-shadow:0 0 1px 1px #aaa096,inset 0 0 0 1px #c6baa1,0 0 0 3px #1c1814;border-radius:50%}
+.root .case .dial i::after,.root .settings-knob i::after{content:"";position:absolute;left:48%;top:3%;width:4%;height:19%;border-radius:99px;background:#ff8c0b;box-shadow:none}
+.root .case .keys button{border-radius:5.5cqw;background:linear-gradient(#3b352e,#171513 13%,#151411 77%,#353029);box-shadow:0 1px 0 #716455,inset 0 0 0 1px #0d0c0b,inset 0 2px 2px #5c524344;color:#f9f5ed}
+.root .case .keys .record{gap:0;background-image:none}.root .case .keys .play{background-image:none}
+.root .case .record-led{left:10%;top:25%;width:16%;height:46%;border:1px solid #b9680b;background:#a24e09;box-shadow:0 0 0 3px #241711,0 0 0 4px #f98809}
+.root[data-recording="true"] .case .record-led{background:#ff9910;box-shadow:0 0 0 3px #241711,0 0 0 4px #ff8b0a,0 0 8px #ff881788}
+.root .cassette-card .door{display:block;position:relative;isolation:isolate;container-type:inline-size;aspect-ratio:411/112;background:linear-gradient(155deg,#6e5f50,#1c1915 30%,#1a1917);border-radius:3.6cqw;border:1px solid #64574b;box-shadow:inset 0 0 0 3px #29251f;overflow:hidden}
+.root .cassette-plate{position:absolute;top:10.3%;left:6.5%;width:87%;height:32.6%;aspect-ratio:auto;background:#d2c3a9;border-radius:3px 3px 1px 1px;text-align:left;padding:0 5.7cqw;color:#2b231c;font:italic 900 3.2cqw/1 Inter,sans-serif;letter-spacing:-.08cqw;display:flex;align-items:center;z-index:1}
+.root .cassette-card .tape{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;display:block;background:none;padding:0;border:0;box-shadow:none;z-index:1}
+.root .cassette-card .window{position:absolute;left:6.6%;top:44.7%;width:59.7%;height:45.4%;background:linear-gradient(90deg,#14110d,#4c3425 47%,#14110d);box-shadow:inset 0 1px 3px #000;border-radius:3px;border:1px solid #372e23}
+.root .cassette-card .window .reel{top:4%;width:17%;height:92%;background:radial-gradient(circle,#140f0b 0 25%,#c5b69d 26% 40%,#857a66 42% 47%,#24201b 48% 68%,#5f4b36 70% 76%,#16120f 78%);box-shadow:none;clip-path:none}
+.root .cassette-card .window .reel:first-child{left:13.6%}.root .cassette-card .window .reel:last-child{left:70.5%;background-image:radial-gradient(circle,#140f0b 0 25%,#c5b69d 26% 40%,#857a66 42% 47%,#24201b 48% 68%,#5f4b36 70% 76%,#16120f 78%)}
+.root .cassette-card .tapefoot{position:absolute;left:68.8%;top:58%;width:13%;font:500 3.3cqw Mono,monospace;color:#f3eee6;text-align:center}
+.root .home-archive-glyph{position:absolute;left:84.4%;top:47%;width:9.6%;height:37%;display:grid;place-items:center;color:#f5f0e7;background:none;border:0;box-shadow:none}
+.root .home-archive-glyph svg{width:4.5cqw;height:4.5cqw}
+.root article .archive-tile{isolation:isolate;background:linear-gradient(145deg,#76685b,#201e19 25%,#28231d);border:1px solid #67594a;border-radius:3.6cqw;overflow:hidden}
+.root article .archive-tile::before{content:"";position:absolute;left:6.4%;top:10.2%;width:87%;height:32.6%;background:#cfc0a6;border-radius:4px}
+.root article .archive-tile::after{content:"";position:absolute;left:6.6%;top:44.7%;width:59.7%;height:45.4%;background:radial-gradient(circle at 22% 50%,#14100c 0 6%,#b7a48d 6.5% 9%,#28211a 9.5% 15%,transparent 16%),radial-gradient(circle at 78% 50%,#14100c 0 6%,#b7a48d 6.5% 9%,#28211a 9.5% 15%,transparent 16%),linear-gradient(90deg,#15120e,#543b2b 50%,#15120e);border-radius:3px}
+.root .archive-print,.root .archive-play,.root .archive-duration{z-index:1}
+.root .frequency-hardware{isolation:isolate;background:linear-gradient(155deg,#685b4e,#211e19 24%,#151411);border-radius:6cqw;box-shadow:inset 0 0 0 1px #867565}
+.root .settings-knob{background:radial-gradient(circle,#26211a 0 65%,#51483e 68% 76%,#151310 78%);border-radius:50%}
+.root .recorder-face{isolation:isolate;position:relative}
+.root .hardware-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;display:block;object-fit:fill;border:0;background:transparent;border-radius:inherit}
+.root .hardware-canvas[hidden]{display:none!important}
+.root [data-hardware-renderer="webgl"]{background:transparent;box-shadow:none;border-color:transparent}
+.root .case[data-hardware-renderer="webgl"]{background:transparent;border-radius:0;box-shadow:none}
+.root .case[data-hardware-renderer="webgl"] .rack,.root .case[data-hardware-renderer="webgl"] .keys{z-index:1}
+.root .case[data-hardware-renderer="webgl"] .screen,.root .case[data-hardware-renderer="webgl"] .dial,.root .case[data-hardware-renderer="webgl"] .keys button{background:none;box-shadow:none;border:0}
+.root .case[data-hardware-renderer="webgl"] .lcd{background:radial-gradient(ellipse at 50% 45%,#141905b5,#0a0f00a8);box-shadow:none}
+.root .case[data-hardware-renderer="webgl"] .dial i,.root .case[data-hardware-renderer="webgl"] .record-led,.root .case[data-hardware-renderer="webgl"]>.screw{opacity:0;pointer-events:none}
+.root .case[data-hardware-renderer="webgl"] .keys button:active,.root.playing .case[data-hardware-renderer="webgl"] .keys .play{transform:none;filter:none;background:none;box-shadow:none}
+.root .door[data-hardware-renderer="webgl"] .cassette-plate,.root .door[data-hardware-renderer="webgl"] .window{background:none;box-shadow:none;border:0}
+.root .door[data-hardware-renderer="webgl"] .window .reel{opacity:0;animation:none}
+.root article .archive-tile[data-hardware-renderer="webgl"]::before,.root article .archive-tile[data-hardware-renderer="webgl"]::after{display:none}
+.root .archive-tile[data-hardware-renderer="webgl"],.root .door[data-hardware-renderer="webgl"]{border-color:transparent;background:none;box-shadow:none}
+.root .frequency-hardware[data-hardware-renderer="webgl"] .settings-knob{background:none;z-index:1}.root .frequency-hardware[data-hardware-renderer="webgl"] .settings-knob i{opacity:0}
+.root .frequency-hardware[data-hardware-renderer="webgl"] .frequency-screen{background:transparent;z-index:1}
+.root .recorder-face[data-hardware-renderer="webgl"]>.screw{opacity:0}.root .recorder-face[data-hardware-renderer="webgl"] .recorder-chassis,.root .recorder-face[data-hardware-renderer="webgl"] .recorder-bezel,.root .recorder-face[data-hardware-renderer="webgl"] .recorder-keywell{position:relative;z-index:1}
+.root .recorder-face[data-hardware-renderer="webgl"] .recorder-bezel,.root .recorder-face[data-hardware-renderer="webgl"] .recorder-keywell{background:none;box-shadow:none;border-color:transparent}
+.root .recorder-face[data-hardware-renderer="webgl"] .mechanical-key{background:none;box-shadow:none;border-color:transparent}
+@media(max-width:720px){.root .logo{width:100%;font-size:clamp(25px,8.1vw,34px);letter-spacing:-1.9px}.root .cassette-card .door{border-radius:3.6cqw}.root .cassette-card .tape{height:100%;aspect-ratio:auto}.root .cassette-card .window{left:6.6%;top:44.7%;width:59.7%;height:45.4%}.root .cassette-card .tapefoot{font-size:3.3cqw}}
+
+.root .case[data-hardware-renderer="webgl"] .lcd{background:radial-gradient(ellipse at 48% 45%,#121705d9,#0b1001c7 76%,#080b01e8);box-shadow:inset 0 0 8px #050703ad}
+.root .frequency-hardware[data-hardware-renderer="webgl"] .frequency-screen{background:radial-gradient(ellipse,#111805,#0b1001)}
+
+.root .cassette-plate{font:700 2.9cqw/1 Inter,sans-serif;letter-spacing:.46cqw}
+@media(max-width:720px){.root .logo{font-size:clamp(27px,9.05vw,37px);letter-spacing:-2px}}
+
+@media(max-width:720px){.root .header{height:calc(47px + env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px)}}
+
+/* Do not apply viewport-relative corner clipping to a 3D cassette on wide screens. */
+@media(min-width:721px){.root .cassette-card .door{border-radius:12px}.root article .archive-tile{border-radius:12px}.root .cassette-card .door[data-hardware-renderer="webgl"]{border-radius:0;overflow:visible}}
+.root .recorder-face .recorder-chassis{padding-left:16px;padding-right:16px}
+
+/* Reference redline: exact proportions and legibility, no hardware image. */
+.root .logo{transform:none;gap:0;font:italic 900 33px/1 Inter,sans-serif;letter-spacing:-2px}
+.root .freq-wordmark{display:inline-flex;align-items:center;transform:skewX(-4deg) scaleX(1.13);transform-origin:left center;white-space:nowrap;letter-spacing:-2px}
+.root .members svg{width:23px;height:23px;fill:#f5f5ef;stroke:none}
+.root .station{font-weight:600;color:#f3f1ee}
+.root .case .lcd{padding-top:2.6cqw;padding-bottom:1.45cqw;gap:.95cqw}
+.root .case .display{height:7.8cqw}.root .case .digits{height:7.65cqw;gap:1.18cqw}.root .case .digits span{width:6.20cqw;height:7.65cqw}
+.root .case .digits i,.root .case .digits b{background-color:#a2cf60;background-image:radial-gradient(circle,#bee88a 0 52%,#8eb74c 55% 72%,#496629 76%);background-size:.48cqw .48cqw;box-shadow:0 0 .55cqw #a5da5d66}
+.root .case .lcd-station{font-size:4.73cqw;letter-spacing:-.06cqw;color:#b0db69;background-image:radial-gradient(circle,#b8e481 0 52%,#83ad42 58% 72%,#45651f 76%);text-shadow:0 0 2px #a7dd6940}
+.root .case .scale{color:#a1c86a;background:repeating-linear-gradient(90deg,#668a3c 0 1px,transparent 1px 3.8%) top/100% 1.65cqw no-repeat,repeating-linear-gradient(90deg,#a4c65e 0 1px,transparent 1px 19%) top/100% 2.2cqw no-repeat;font-size:2.09cqw}
+.root .case .keys .record{font-weight:600;font-size:2.9cqw}
+.root .schedule-title,.root[data-broadcast-busy="false"] .schedule-title{font:italic 500 clamp(14px,3.95vw,21px)/1.1 Inter,sans-serif;letter-spacing:-.35px;overflow:hidden;white-space:nowrap}
+.root .schedule-title-text{display:block;flex:none;transform:scaleX(.88);transform-origin:left center;min-width:max-content;white-space:nowrap}
+.root[data-broadcast-busy="true"] .schedule-title-text{font-weight:700;transform:none;min-width:0;white-space:normal}
+.root .member-avatar img{width:100%;height:100%;display:block;object-fit:cover;border-radius:50%}
+.root .cassette-plate{font:700 2.7cqw/1 Inter,sans-serif;letter-spacing:.42cqw;padding-left:7.8cqw}
+@media(max-width:720px){.head-content{grid-template-columns:34% minmax(0,1fr) auto;gap:7px}.root .logo{padding-left:9px;font-size:clamp(28px,8.4vw,35px)}.root .freq-wordmark{transform:skewX(-4deg) scaleX(1.13)}.root .station{font-size:10px;letter-spacing:-.15px;padding-left:9px}.root .schedule-card{grid-template-columns:minmax(0,.91fr) minmax(0,1.30fr);gap:7px}.root .schedule-title-text{transform:scaleX(.86)}.root .schedule-title{font-size:clamp(13px,3.75vw,15px)}}
+@media(max-width:350px){.head-content{grid-template-columns:33% minmax(0,1fr) auto;gap:4px}.root .logo{padding-left:4px;font-size:26px}.root .freq-wordmark{transform:skewX(-3deg) scaleX(1.08)}.root .station{font-size:9px;padding-left:7px}.root .schedule-title-text{transform:scaleX(.81)}.root .schedule-title{font-size:13px}}
+
+
+/* Header-only reference correction. Exact isolated wordmark, live vector icons,
+   centered baselines and safe touch targets; no hardware/background images. */
+.root .logo{display:flex;align-items:center;justify-content:flex-start;width:144px;height:44px;min-height:44px;color:#faf9f6;padding:0;background:transparent;line-height:1;transform:none}
+.root .logo .freq-wordmark{display:block;width:129px;height:auto;aspect-ratio:272.4/67.9;flex:none;transform:none;overflow:visible;pointer-events:none}
+.root .station{position:relative;border-left:0;min-height:44px;padding-left:14px;align-items:center;gap:7px;line-height:1.05;font-weight:600;letter-spacing:0}
+.root .station::after{content:"";position:absolute;left:0;top:50%;height:24px;width:1px;background:#363636;transform:translateY(-50%);pointer-events:none}
+.root .station::before{width:8px;height:8px;background:#ff870a}
+.root .group{align-items:center;justify-content:flex-end;gap:2px}
+.root .members,.root .settings{display:grid;place-items:center;padding:0;color:#f8f7f3;min-height:44px;touch-action:manipulation}
+.root .members svg{width:22px;height:22px;fill:currentColor}
+.root .settings svg{display:block;width:21px;height:21px;stroke:currentColor;stroke-width:1.9}
+@media(max-width:720px){
+ .head-content{grid-template-columns:34% minmax(0,1fr) auto;gap:7px;align-items:center;transform:translateY(-2px)}
+ .root .logo{width:100%;padding-left:11px;min-width:0}
+ .root .logo .freq-wordmark{width:min(108px,26.9vw);max-width:100%}
+ .root .station{font-size:10px;letter-spacing:-.12px;gap:5px;padding-left:13px;min-width:0}
+ .root .station::after{height:20px}
+ .root .station::before{width:7px;height:7px}
+ .root .group{gap:2px}
+ .root .members,.root .settings{width:40px;min-width:40px;min-height:44px}
+}
+@media(max-width:350px){
+ .head-content{grid-template-columns:33% minmax(0,1fr) auto;gap:4px}
+ .root .logo{padding-left:5px}
+ .root .logo .freq-wordmark{width:min(93px,26.9vw);max-width:100%}
+ .root .station{padding-left:7px;font-size:9px;gap:4px}
+ .root .station::before{width:6px;height:6px}
+ .root .members,.root .settings{width:34px;min-width:34px}
+ .root .members svg{width:20px;height:20px}
+ .root .settings svg{width:20px;height:20px}
+}
+
+
+/* Upper radio hardware only: separated CAD seats and matching hit geometry.
+   All approved header, cassette and secondary surfaces remain unchanged. */
+.root .case .tuner{top:8.444%;height:61.5%}
+.root .case .dial{background:radial-gradient(circle closest-side,#28231c 0 90%,#17140f 91% 95%,transparent 97%);}
+.root .case .dial i{width:27.0cqw;height:27.0cqw;left:calc(50% - 13.5cqw);top:calc(50% - 13.5cqw);clip-path:none;border-radius:50%;transform-origin:center}
+.root .case .keys .record{left:13.1%;top:73.7%;width:29.7%;height:20.1%;padding-left:9.6cqw;}
+.root .case .keys .play{left:52.9%;top:73.7%;width:29.7%;height:20.1%;}
+.root .case .keys button{border-radius:12px;}
+.root .case .record-led{left:9.5%;top:20.5%;width:18.5%;height:59%;}
+.root .case[data-hardware-renderer="webgl"] .dial,.root .case[data-hardware-renderer="webgl"] .keys button{background:none;box-shadow:none;}

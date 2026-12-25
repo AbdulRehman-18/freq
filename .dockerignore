@@ -22,6 +22,10 @@ radio/*
 radio/assets/*
 !radio/assets/*.woff2
 !radio/assets/*-license.txt
-!radio/assets/concept/
-radio/assets/concept/*
-!radio/assets/concept/*.png
+
+# The three separately illustrated fictional voices only (no device imagery).
+!radio/assets/avatars/
+radio/assets/avatars/*
+!radio/assets/avatars/demo-mother.png
+!radio/assets/avatars/demo-father.png
+!radio/assets/avatars/demo-listener.png

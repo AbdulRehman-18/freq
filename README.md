@@ -16,7 +16,7 @@ Instead of another group chat, each household gets its own FM-style station. Fam
 2. **Leave a voice drop.** Record up to 60 seconds, listen to your preview, and choose whether AI may process the recording. Nothing uploads until you explicitly share it.
 3. **Tune in.** Listen to the daily episode, seek or skip between speakers, read available multilingual captions, send a private reply, and revisit previous broadcasts in the cassette archive.
 
-The tactile radio is an interactive component system: the rotor follows polar drag and keyboard tuning, the record indicator follows the actual microphone lifecycle, the play key and reels follow playback, and the display and cassette labels use real station data. The approved photographic material surfaces, wordmark and illustrated **fictional demo** portraits are separate assets, not a screenshot laid over the application.
+The tactile radio is an interactive component system: the rotor follows polar drag and keyboard tuning, the record indicator follows the actual microphone lifecycle, the play key and reels follow playback, and the display and cassette labels use real station data. The chassis, beveled controls, metal tuning rotor, its machined finish, record lamp and cassette reels are now genuinely modeled in Three.js and drawn at runtime. The LCD, text and controls are live semantic UI. Only three standalone fictional demo-person illustrations are bitmap art; real accounts use initials. No photographic hardware components or baked device surfaces are loaded. A code-native CSS fallback works when WebGL2 is unavailable. The front-facing rotor has a physically rotating engraved index, recessed separate keys and a quiet original mechanical detent sound during user turns (suppressed during mute, voice playback or recording).
 
 ## Features
 
@@ -28,7 +28,7 @@ The tactile radio is an interactive component system: the rotor follows polar dr
 | Player | Play/pause, seek, segment skip, volume, captions, cassette archive |
 | Private replies | Timestamped voice replies accessible only to sender and recipient; return to the original moment |
 | Privacy | Protected audio access, explicit per-recording AI consent, recording removal and episode regeneration |
-| Interface | Custom photographic radio controls, responsive layout, keyboard and reduced-motion support |
+| Interface | Procedural 3D radio controls, responsive layout, keyboard and reduced-motion support |
 
 English, Hindi and Kannada are supported in the caption and host-language options. The interface itself is in English.
 
@@ -113,7 +113,7 @@ Expo Exact Contract
                  └─ optional consented Sarvam processing
 ```
 
-- `radio/app.contract` and `radio/app.json` define the sole client entry point and routes. The compiled static page loads `web.ts`, which owns audio playback, the browser recorder, forms and API state. `radio.css` supplies the responsive radio and reduced-motion mode; `radio/assets/concept/` contains the component artwork.
+- `radio/app.contract` and `radio/app.json` define the sole client entry point and routes. The compiled static page loads `web.ts`, which owns audio playback, the browser recorder, forms and API state. `radio.css` supplies responsive semantic layout and a code-native reduced-motion/CSS fallback; `hardware3d.ts` builds and renders actual extruded/cylindrical geometry with procedural material shaders, a shared graphics context and on-demand drawing. Three.js is MIT-licensed (see [notice](docs/THREE-LICENSE.txt)).
 - `api.py` validates identity, station membership, expiring invitation digests and private reply participants. Original and normalized audio are not publicly served.
 - `worker.py` uses a durable daily episode row and lease; FFmpeg assembles normalized speech with segment timing. An episode revision prevents a stale render from publishing after a recording is removed.
 - `test_radio.py` and `radio.spec.ts` cover backend and browser flows.
@@ -185,12 +185,12 @@ See [Render deployment runbook](docs/RENDER.md) for the single Docker web servic
 
 ## Verification and limitations
 
-The current implementation was exercised on Apple silicon macOS 26.5.2 using the pinned Exact CLI and Playwright Chromium. The latest raster-based UI was inspected against the supplied FREQ concept at equal app-content width, and the browser was exercised at 320, 390 and 1440 px. The radio body preserves the 953:450 concept ratio; its LCD text, controls, archive dates and station values remain dynamic.
+The current implementation was exercised on Apple silicon macOS 26.5.2 using the pinned Exact CLI and Playwright Chromium. The latest modeled UI is compared with the supplied FREQ concept at equal app-content width, and the browser was exercised at 320, 390 and 1440 px. The radio body preserves the 953:450 concept ratio; its LCD text, controls, archive dates and station values remain dynamic.
 
 - See [current implementation and evidence](docs/IMPLEMENTATION-STATUS.md) for the full test matrix, hosted security gates and platform limitations.
 - Two isolated browser identities exercised station invitations, playback, simulated recording, broadcast generation, private replies, deletion and cassette browsing.
 - Permission denial/retry, consent default-off, station frequency and reduced motion were tested through the actual browser UI.
 - **Not yet verified:** physical microphones, native-host recording permission/capture, Android Chrome on a physical device, real-device frame rate and interruptions, signed native distribution, actual hosted magic-link email delivery and public HTTPS setup, full real-world Sarvam workloads, Docker runtime and HTTPS deployment.
-- No synchronized live listening, GPU 3D scene, pure native Exact functional parity, PWA or public deployment is claimed.
+- No synchronized live listening, pure native Exact functional parity, PWA or public deployment is claimed. The modeled client uses WebGL2; actual GPU performance and physical-phone behavior remain unverified.
 
 FREQ is a work-in-progress local web app. No hackathon submission or public launch is implied.

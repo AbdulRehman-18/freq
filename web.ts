@@ -33,6 +33,8 @@ import {
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import css from "./radio.css" with { type: "text" };
 import { clamp, frequency as clampFrequency, dialRotation, wrapIndex, polar, turnDelta, detents } from "./radio-controls";
+import { hardware3D, physicalKey } from "./hardware3d";
+import { DialFoley } from "./dial-foley";
 type Person = { name: string; id: string };
 type Part = Person & {
   start: number;
@@ -149,6 +151,20 @@ const root = ui("root"),
   dialog = el("dialog"),
   article = el("article"),
   notice = el("div", "", "toast");
+// The sound is separate from speech playback and never competes with a family
+// recording. The existing volume control and browser media policy govern it.
+const dialFoley = new DialFoley(()=>{
+  const level=Number(document.querySelector<HTMLInputElement>('[data-ui=level]')?.value??0)/100;
+  const previewPlaying=Array.from(dialog.querySelectorAll('audio')).some(a=>!a.paused);
+  if(document.hidden||audio.muted||!audio.paused||previewPlaying||root.dataset.recording==='true'||dialog.querySelector('.recorder-face'))return 0;
+  return Number.isFinite(level)?Math.max(0,Math.min(1,level)):0;
+});
+audio.addEventListener('play',()=>dialFoley.silence());
+audio.addEventListener('volumechange',()=>{if(audio.muted||audio.volume===0)dialFoley.silence();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)dialFoley.silence();});
+window.addEventListener('pagehide',()=>dialFoley.silence());
+window.addEventListener('freq-host-hidden',()=>dialFoley.silence());
+
 document
   .querySelectorAll<HTMLElement>("[data-ui]")
   .forEach((n) => n.classList.add(n.dataset.ui!));
@@ -325,18 +341,22 @@ function installRange(id: string, label: string) {
   input.setAttribute("aria-label", label);
   ui(id+"-slot").replaceWith(input);
 }
-function rotary(node: HTMLButtonElement, change: (delta: number) => void, click: () => void, step: number) {
+type RotaryMotion = {start:()=>void;turn:(degrees:number)=>void;end:()=>void};
+function rotary(node: HTMLButtonElement, change: (delta: number) => void, click: () => void, step: number, motion?:RotaryMotion) {
   let pointer: number | undefined, last: number | undefined, remainder=0, moved=false;
   let downX=0, downY=0;
   const angle=(ev: PointerEvent) => {
     const r=node.getBoundingClientRect();
     return polar(ev.clientX,ev.clientY,r.x+r.width/2,r.y+r.height/2,Math.min(r.width,r.height)/2);
   };
+  // Touchstart primes Web Audio directly for mobile WebKit. No sound until a
+  // trusted pointer has actually traveled through a detent.
+  node.addEventListener('touchstart',ev=>{if(ev.isTrusted)dialFoley.prime();},{passive:true});
   node.onpointerdown=ev=>{
     if (pointer!==undefined || ev.button!==0) return;
     pointer=ev.pointerId; node.setPointerCapture(pointer);
     last=angle(ev); remainder=0; moved=false; downX=ev.clientX; downY=ev.clientY;
-    node.dataset.turning="true";
+    node.dataset.turning="true"; motion?.start(); if(ev.isTrusted)dialFoley.begin();
   };
   node.onpointermove=ev=>{
     if(pointer!==ev.pointerId) return;
@@ -344,7 +364,8 @@ function rotary(node: HTMLButtonElement, change: (delta: number) => void, click:
     const next=angle(ev);
     if(next===undefined) { last=undefined; return; }
     if(last!==undefined){
-      const result=detents(remainder,turnDelta(last,next),step);
+      const delta=turnDelta(last,next);motion?.turn(delta);if(ev.isTrusted)dialFoley.turn(delta);
+      const result=detents(remainder,delta,step);
       remainder=result.remainder;
       if(result.steps){moved=true;change(result.steps);}
     }
@@ -352,7 +373,7 @@ function rotary(node: HTMLButtonElement, change: (delta: number) => void, click:
   };
   const finish=(ev: PointerEvent)=>{
     if(pointer!==ev.pointerId) return;
-    pointer=undefined;last=undefined;remainder=0;delete node.dataset.turning;
+    pointer=undefined;last=undefined;remainder=0;delete node.dataset.turning;motion?.end();dialFoley.end();
   };
   node.onpointerup=finish;
   node.onlostpointercapture=finish;
@@ -368,10 +389,43 @@ function rotary(node: HTMLButtonElement, change: (delta: number) => void, click:
       ["ArrowUp","ArrowRight"].includes(ev.key)?1:-1);
   };
 }
+/** Original inline illustrations for the three fictional demo voices only. */
+function demoPortraitVector(variant:number) {
+  const palette=[{bg:"#cf773d",hair:"#292621",skin:"#e9bb91",shirt:"#dbc49e"},{bg:"#8b9c66",hair:"#332822",skin:"#e3b68f",shirt:"#505c37"},{bg:"#8865ad",hair:"#241f24",skin:"#d7a77e",shirt:"#cc9999"}][variant-1];
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("viewBox","0 0 64 64");svg.setAttribute("aria-hidden","true");
+  const shape=(tag:string,attrs:Record<string,string|number>)=>{const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));svg.append(e);};
+  shape("circle",{cx:32,cy:32,r:32,fill:palette.bg});
+  if(variant===1)shape("ellipse",{cx:32,cy:29,rx:21,ry:25,fill:palette.hair});
+  shape("path",{d:"M7 64 Q10 49 25 47 L39 47 Q54 49 57 64",fill:palette.shirt});
+  shape("rect",{x:27,y:40,width:10,height:12,rx:4,fill:palette.skin});
+  shape("ellipse",{cx:32,cy:29,rx:16,ry:20,fill:palette.skin});
+  shape("path",{d:variant===1?"M14 29 Q9 10 28 7 Q49 7 49 27 Q37 22 27 15 Q24 28 14 29":"M15 25 Q10 4 32 6 Q53 7 49 27 Q34 24 29 14 Q25 23 15 25",fill:palette.hair});
+  for(const x of [26,38])shape("ellipse",{cx:x,cy:30,rx:1.6,ry:2,fill:"#271e1c"});
+  shape("path",{d:"M28 39 Q32 42 36 39",fill:"none",stroke:"#895841","stroke-width":1.4,"stroke-linecap":"round"});
+  if(variant===2)shape("path",{d:"M25 36 Q32 33 39 36",fill:"none",stroke:palette.hair,"stroke-width":3,"stroke-linecap":"round"});
+  return svg;
+}
+// Three separate reference illustrations for the fictional sample voices.
+// Real members still use initials and actual names. No device UI imagery.
+function demoPortrait(variant:number){
+  const names=["demo-mother.png","demo-father.png","demo-listener.png"];
+  const art=el("img");art.src="/fonts/avatars/"+names[variant-1];art.alt="";art.setAttribute("aria-hidden","true");
+  art.addEventListener("error",()=>art.replaceWith(demoPortraitVector(variant)),{once:true});return art;
+}
+function memberGlyph(){
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
+  for(const d of ["M9.2 3.8a4.1 4.1 0 1 1 0 8.2 4.1 4.1 0 0 1 0-8.2Z","M1.6 20.3v-2.4a4.8 4.8 0 0 1 4.8-4.8h5.6a4.8 4.8 0 0 1 4.8 4.8v2.4H1.6Z","M17.7 5.1a3.5 3.5 0 0 1 0 7h-1.2a5.1 5.1 0 0 0 .1-7Z","M18.1 13.4h.7c2.2 0 3.9 1.7 3.9 3.9v3h-4.3v-2.5a6.3 6.3 0 0 0-1.7-4.4Z"]){const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",d);path.setAttribute("fill","currentColor");svg.append(path);}return svg;
+}
 function setup() {
   installRange("seek","Seek");
   installRange("level","Volume");
-  ui("logo").replaceChildren("FREQ", el("b", "."));
+  // The supplied FREQ. wordmark is five editable, exactly traced vector shapes
+  // (including the R and Q counters), not a substituted typeface or header image.
+  const wordmark=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  wordmark.setAttribute("class","freq-wordmark");wordmark.setAttribute("viewBox","2.4 4.5 272.4 67.9");wordmark.setAttribute("aria-hidden","true");wordmark.setAttribute("focusable","false");
+  const letterforms=document.createElementNS("http://www.w3.org/2000/svg","path");
+  letterforms.setAttribute("fill","currentColor");letterforms.setAttribute("fill-rule","evenodd");
+  letterforms.setAttribute("d","M228.00 4.92 L220.00 6.79 L214.00 9.66 L209.31 13.00 L204.67 18.00 L202.59 21.00 L198.64 29.00 L194.49 40.00 L193.22 46.00 L193.16 50.00 L193.68 53.00 L194.96 56.00 L196.48 58.00 L199.00 60.22 L202.35 62.00 L210.00 64.08 L222.00 64.51 L227.00 72.08 L243.00 72.17 L244.16 71.00 L239.50 63.00 L239.33 62.00 L248.00 56.53 L252.31 52.00 L254.46 49.00 L257.43 43.00 L263.37 28.00 L264.32 24.00 L264.27 18.00 L263.49 15.00 L261.00 11.00 L257.43 8.00 L254.00 6.31 L248.00 4.90 L244.00 4.61Z M38.00 5.89 L33.00 7.36 L27.00 10.73 L24.00 13.44 L20.62 18.00 L2.49 62.00 L2.44 63.00 L3.00 63.45 L19.00 63.43 L21.10 60.00 L27.93 43.00 L29.00 42.21 L61.00 42.17 L62.48 40.00 L64.46 35.00 L65.90 31.00 L65.68 30.00 L65.00 29.68 L35.00 29.66 L33.83 29.00 L35.76 24.00 L36.97 22.00 L39.00 20.08 L43.00 18.52 L73.00 18.24 L74.34 17.00 L78.94 6.00 L78.00 5.15 L44.00 5.24Z M84.00 5.93 L78.81 17.00 L59.63 63.00 L61.00 63.43 L76.00 63.45 L78.11 60.00 L84.00 45.79 L85.00 44.88 L86.00 44.77 L93.00 44.80 L96.00 44.89 L97.44 46.00 L102.87 60.00 L105.00 63.36 L122.00 63.49 L122.58 63.00 L122.40 62.00 L114.82 45.00 L115.00 44.29 L116.00 43.57 L121.70 42.00 L127.00 39.06 L130.16 36.00 L133.30 32.00 L135.42 28.00 L137.43 21.00 L137.34 16.00 L136.00 12.29 L134.00 9.75 L131.47 8.00 L129.00 6.80 L125.00 5.75 L86.00 5.32Z M162.00 5.95 L158.00 7.15 L153.00 9.74 L149.06 13.00 L145.83 17.00 L143.17 22.00 L133.83 45.00 L132.57 51.00 L133.31 56.00 L136.08 60.00 L139.34 62.00 L143.00 63.21 L149.00 63.64 L181.00 63.56 L182.00 62.85 L183.24 60.00 L186.39 52.00 L186.00 51.21 L158.00 50.89 L153.00 50.15 L151.82 49.00 L151.28 47.00 L153.30 41.00 L154.00 40.28 L155.00 40.17 L187.07 40.00 L188.14 39.00 L191.97 30.00 L192.00 28.74 L191.00 28.31 L160.00 28.28 L159.45 28.00 L159.14 27.00 L160.71 23.00 L162.16 21.00 L164.00 19.54 L168.00 18.37 L199.00 17.89 L200.22 16.00 L204.21 6.00 L203.00 5.25 L197.00 5.24 L169.00 5.23Z M229.00 17.87 L226.00 18.67 L222.00 20.70 L219.62 23.00 L216.66 28.00 L212.54 38.00 L211.02 44.00 L211.59 48.00 L214.00 50.29 L217.00 51.17 L226.00 51.22 L229.00 51.11 L232.00 50.25 L234.79 49.00 L237.00 47.30 L240.47 42.00 L246.13 27.00 L246.22 22.00 L244.00 19.20 L241.00 18.10 L237.00 17.60Z M96.00 18.42 L93.88 22.00 L90.00 32.07 L102.00 32.51 L110.00 32.47 L112.00 32.04 L114.31 31.00 L117.00 28.79 L118.24 27.00 L119.26 24.00 L119.35 22.00 L118.55 20.00 L116.00 18.49Z M263.00 49.84 L261.00 50.60 L258.61 53.00 L256.79 59.00 L256.71 60.00 L257.60 62.00 L259.00 63.33 L261.00 63.96 L267.00 64.08 L270.00 63.33 L272.47 61.00 L274.29 57.00 L274.71 54.00 L274.16 52.00 L273.00 50.70 L271.00 49.77Z");wordmark.append(letterforms);ui("logo").replaceChildren(wordmark);
   ui("mark").replaceChildren("FREQ", el("b", "."));
   mark("radio", Radio);
   mark("archive", CassetteTape);
@@ -405,6 +459,10 @@ function setup() {
   for (const c of ["tl", "tr", "bl", "br"])
     ui("case").append(el("i", "", "screw " + c));
   ui("signal").prepend(el("i"));
+  hardware3D.attach(ui("case"), "radio");
+  hardware3D.attach(ui("door"), "cassette");
+  physicalKey(ui("case"), button("record"), "record");
+  physicalKey(ui("case"), button("play"), "play");
   audio.preload = "metadata";
   button("play").onclick = () =>
     run(async () => {
@@ -450,7 +508,11 @@ function setup() {
     const next=delta===-10000 ? 0 : delta===10000 ? list.length-1 : wrapIndex(index+delta,list.length);
     if(list[next].id!==s.id) select(list[next].id);
   }
-  rotary(dial,tune,()=>button("station").click(),34);
+  rotary(dial,tune,()=>button("station").click(),34,{
+    start:()=>{radioDragAngle=s?dialRotation(+s.freq):0;},
+    turn:degrees=>{if(radioDragAngle!==undefined){radioDragAngle+=degrees;paintRadioAngle(radioDragAngle);}},
+    end:()=>{radioDragAngle=undefined;paintRadioAngle(s?dialRotation(+s.freq):0);},
+  });
   button("broadcast").onclick = () =>
     run(async () => {
       const id = await api(base() + "/episodes", {});
@@ -468,6 +530,8 @@ function setup() {
 function transport() {
   const paused = audio.paused;
   root.classList.toggle("playing", !paused);
+  hardware3D.playing(ui("case"), !paused);
+  hardware3D.playing(ui("door"), !paused, () => audio.currentTime);
   button("play").replaceChildren(
     icon(paused ? Play : Pause, 20),
     paused ? "PLAY" : "PAUSE",
@@ -518,6 +582,13 @@ function update() {
     (cap[captionLanguage] ||
       (first ? first.join(" · ") : "Captions unavailable"));
 }
+// Preview mechanical movement while a hand is turning the knob, even when
+// only one station exists; the rotor settles to the real selected frequency.
+let radioDragAngle:number|undefined;
+function paintRadioAngle(angle:number){
+  hardware3D.angle(ui("case"),angle);
+  ui("dial").firstElementChild?.setAttribute("style","transform:rotate("+angle+"deg)");
+}
 function digits(f: string) {
   const n = ui("digits");
   n.replaceChildren();
@@ -526,6 +597,7 @@ function digits(f: string) {
     button("dial").ariaLabel = "Choose station";
     n.textContent = "—";
     ui("scale").style.removeProperty("--freq");
+    paintRadioAngle(radioDragAngle??0);
     return;
   }
   for (const c of f) {
@@ -551,10 +623,7 @@ function digits(f: string) {
   }
   button("dial").ariaLabel = "Tune station · " + f + " FM";
   ui("scale").style.setProperty("--freq", (+f - 88) * 5 + "%");
-  ui("dial").firstElementChild!.setAttribute(
-    "style",
-    "transform:rotate(" + dialRotation(+f) + "deg)",
-  );
+  paintRadioAngle(radioDragAngle??dialRotation(+f));
 }
 function render(jump?: number) {
   s = data.stations.find((x) => x.id === sid) || data.stations[0];
@@ -564,7 +633,7 @@ function render(jump?: number) {
   ui("station").textContent = s ? "PRIVATE STATION" : "CHOOSE STATION";
   ui("station").ariaLabel = s ? "Choose station · " + s.name : "Choose or create a station";
   ui("station").title = s ? s.name + " · choose station" : "Choose a station";
-  ui("members").replaceChildren(icon(Users,23));
+  ui("members").replaceChildren(memberGlyph());
   ui("schedule-members").replaceChildren();
   if (s) {
     const count = s.members.length + " member" + (s.members.length === 1 ? "" : "s");
@@ -585,7 +654,7 @@ function render(jump?: number) {
       const image = el("i", initial(person.name), "member-avatar");
       const art = fictional ? person.name === "Mum" ? 1 : person.name === "Dad" ? 2 : person.id === data.id ? 3 : 0 : 0;
       if (art) {
-        image.textContent = "";
+        image.replaceChildren(demoPortrait(art));
         image.classList.add("portrait-" + art);
         image.title = "Illustrative demo character";
       }
@@ -611,7 +680,7 @@ function render(jump?: number) {
     s?.episodes[0]?.status === "failed" ? "Retry broadcast" : "Broadcast now";
   digits(s?.freq || "");
   ui("lcd-station").textContent = s?.name || "Choose a station";
-  ui("schedule-title").textContent = busy() ? "Broadcast in progress" : "Tonight's broadcast";
+  ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
   root.dataset.broadcastBusy = String(busy());
   ui("schedule-meta").textContent = s
     ? busy() ? "Mixing today’s episode"
@@ -800,6 +869,7 @@ function panel(title: string) {
     range.value = freq.value;
     range.setAttribute("aria-label", "FM frequency dial");
     const updateDial = () => {
+      hardware3D.angle(hardware, dialRotation(Number(range.value)));
       dialFace.style.transform = "rotate(" + dialRotation(Number(range.value)) + "deg)";
     };
     const tune = (value: number) => {
@@ -818,9 +888,10 @@ function panel(title: string) {
     range.oninput = () => tune(Number(range.value));
     freq.oninput = () => { if (freq.validity.valid) { range.value = freq.value; updateDial(); } };
     rotary(knob, delta => tune(Number(range.value)+delta*.1),()=>range.focus(),3);
-    updateDial();
     screen.append(reads, stationName);
     hardware.append(screen, knob);
+    hardware3D.attach(hardware, "settings");
+    updateDial();
     const labels = el("div", "", "row scale-caption");
     labels.append(el("span", "88 MHz"), el("span", "108 MHz"));
     frequency.append(hardware, range, labels);
@@ -954,6 +1025,7 @@ function panel(title: string) {
       // Keep the complete actual metadata available to assistive technology.
       tile.setAttribute("aria-label", "Open cassette " + date(e.day) + " · " + s.name + " · " + clock(e.parts.at(-1)?.end || 0) + " · " + e.parts.length + " segments" + (e === ep ? " · loaded" : ""));
       grid.append(tile);
+      hardware3D.attach(tile, "archive");
     }
     if (grid.childElementCount) append(grid);
   }
@@ -984,6 +1056,7 @@ function panel(title: string) {
   }
 }
 function recorder(p: Part | undefined, offset: number) {
+  dialFoley.silence();
   const target = p ? "segments/" + p.id + "/replies" : base() + "/drops";
   const info = el("div", "", "record-intro");
   const badge = el("i", p ? initial(p.name) : "", "avatar");
@@ -1029,6 +1102,8 @@ function recorder(p: Part | undefined, offset: number) {
       well.append(control);
       face.append(well);
     }
+    hardware3D.attach(face, "recorder");
+    if(control?.classList.contains("mechanical-key"))physicalKey(face,control,"key");
     return face;
   }
   let active = true,
@@ -1040,6 +1115,7 @@ function recorder(p: Part | undefined, offset: number) {
   function release() {
     stopActiveRecording=undefined;
     root.dataset.recording="false";
+    hardware3D.recording(ui("case"),false);
     button("record").setAttribute("aria-pressed","false");
     clearInterval(timer);
     stream?.getTracks().forEach((t) => t.stop());
@@ -1157,6 +1233,7 @@ function recorder(p: Part | undefined, offset: number) {
       rec.start();
       stopActiveRecording=stop;
       root.dataset.recording="true";
+      hardware3D.recording(ui("case"),true);
       button("record").setAttribute("aria-pressed","true");
       bar.dataset.listening = "true";
       area.replaceChildren(faceplate("recording", elapsed, end), el("p", "Recording · 60 second limit", "record-status"));

@@ -42,10 +42,11 @@ bundle = root / "dist/assets" / refs[0].decode()
 assert hashlib.sha256(bundle.read_bytes()).hexdigest()[:12] == bundle.name.split(".")[1], "Static bundle fingerprint mismatch"
 assert {p.name for p in bundle.parent.glob("*.js")} == {bundle.name}, "Unexpected stale static assets"
 assert {"dist/index.html", "dist/404.html", str(bundle.relative_to(root))} <= candidates
-assets = tuple((root / "radio/assets/concept").glob("*.png"))
-assert len(assets) == 20 and all(str(p.relative_to(root)) in candidates for p in assets)
+assert not any(name.startswith("radio/assets/concept/") for name in candidates), "Old reference raster crops must not be published"
+for p in (root/"radio.css",root/"web.ts",root/"hardware3d.ts",bundle):
+    assert b"/fonts/concept/" not in p.read_bytes(), "Old raster hardware referenced by current release: " + p.name
 # Only the source/static data selected in Dockerfile + explicit .dockerignore.
 assert "COPY . ." not in (root / "Dockerfile").read_text()
 assert not re.search(r"(?im)^\s*(ARG|ENV)\s+(SUPABASE|SARVAM|DATABASE)", (root / "Dockerfile").read_text())
 assert (root / ".dockerignore").read_text().splitlines().count("*") == 1
-print(f"Release audit: {len(candidates)} Git candidate files, no forbidden paths or recognized secret signatures; {len(assets)} hardware assets, verified {bundle.name}; {bundle.stat().st_size} JS bytes")
+print(f"Release audit: {len(candidates)} Git candidate files, no forbidden paths or recognized secret signatures; no reference-hardware files/URLs, verified {bundle.name}; {bundle.stat().st_size} JS bytes")

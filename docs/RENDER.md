@@ -8,7 +8,7 @@ Official references: [Free instances](https://render.com/docs/free), [compute pl
 
 ## Release preparation
 
-The checked-in `dist/` consists only of two generated HTML documents and the content-fingerprinted browser JavaScript bundle. This avoids rebuilding the pinned large Rust/Exact toolchain on Render and ensures that a fresh Git clone contains the actual reviewed client. `radio/assets/` supplies only the licensed fonts and hardware art. Local media, app binaries, debug keys, caches, `.env*` and `freq-runtime.env` are excluded from Git and the Docker context.
+The checked-in `dist/` consists only of two generated HTML documents and the content-fingerprinted browser JavaScript bundle. This avoids rebuilding the pinned large Rust/Exact toolchain on Render and ensures that a fresh Git clone contains the actual reviewed client. `radio/assets/` supplies the licensed fonts and three separate fictional-avatar illustrations; the 3D hardware is created by the bundled source code, not bitmap assets. The prior reference crop directory is excluded from Git and the Docker context. Local media, app binaries, debug keys, caches, `.env*` and `freq-runtime.env` are excluded from Git and the Docker context.
 
 On an existing working checkout use the normal Exact build. On a clean checkout or if the emitter refuses an existing generated output, build into a fresh temporary output path via `DIST_DIR`, inspect the result, and replace only the reviewed generated files under the canonical `dist/`. Do not commit local compiler outputs or stale hashed bundles. Before each approved release:
 

@@ -1,0 +1,3 @@
+# Exact-generated vendor/application bundle: verify its content fingerprint,
+# not formatting inherited from third-party minified JavaScript.
+dist/assets/radio.*.js -diff linguist-generated=true
