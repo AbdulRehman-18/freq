@@ -1,0 +1,261 @@
+"""Small, shared request and configuration safeguards for the FREQ API.
+
+No remote operations occur here. Auth remains verified by Supabase on each
+hosted request; these guards constrain the incoming boundary before parsing
+multipart content, and keep secret keys on the server.
+"""
+
+import ipaddress
+import re
+import threading
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from sqlalchemy.engine import make_url
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+
+MAX_AUDIO_BYTES = 8_000_000
+MAX_AUDIO_BODY = MAX_AUDIO_BYTES + 256_000
+MAX_CONTROL_BODY = 128_000
+MAX_STORAGE_BYTES = 24_000_000
+STORAGE_MIME_TYPES = frozenset((
+    "application/octet-stream", "audio/mpeg", "audio/wav", "audio/x-wav",
+    "audio/webm", "audio/mp4", "audio/aac", "audio/ogg", "audio/aiff",
+))
+
+
+def valid_private_bucket(metadata):
+    """Reject accidental privacy, object retention or upload policy changes."""
+    if not isinstance(metadata, dict) or metadata.get("id") != "freq" or metadata.get("name") != "freq":
+        return False
+    if metadata.get("public") is not False or metadata.get("type", "STANDARD") != "STANDARD":
+        return False
+    if metadata.get("file_size_limit") != MAX_STORAGE_BYTES:
+        return False
+    allowed = metadata.get("allowed_mime_types")
+    if not isinstance(allowed, list) or not all(isinstance(v,str) for v in allowed):
+        return False
+    if set(allowed) != STORAGE_MIME_TYPES:
+        return False
+    status = metadata.get("versioning_status")
+    if status is not None and status != "DISABLED":
+        return False
+    return metadata.get("versioning_enabled") in (None, False)
+
+MAX_UPLOADS = 3
+
+
+def low_resource_profile(env):
+    return env.get("FREQ_RENDER_PROFILE") == "1"
+
+
+def https_origin(value, label):
+    try:
+        p = urlsplit(value)
+        if (
+            p.scheme != "https"
+            or not p.hostname
+            or p.username is not None
+            or p.password is not None
+            or p.path not in ("", "/")
+            or p.query
+            or p.fragment
+        ):
+            raise ValueError
+        # Validate the port and reject ambiguous/malformed host names.
+        _ = p.port
+        if any(c.isspace() for c in p.netloc):
+            raise ValueError
+        return "https://" + p.netloc.lower()
+    except (ValueError, TypeError):
+        raise RuntimeError(f"{label} must be an HTTPS origin, without a path or credentials") from None
+
+
+@dataclass(frozen=True)
+class HostedConfig:
+    url: str
+    origin: str
+    db_url: str
+    sslmode: str
+    service_key: str
+    public_key: str
+
+
+def hosted_config(env):
+    """Fail closed rather than accidentally using synthetic demo auth."""
+    url = env.get("SUPABASE_URL", "").strip()
+    db_url = env.get("DATABASE_URL", "").strip()
+    service = env.get("SUPABASE_SERVICE_KEY", "").strip()
+    public = env.get("SUPABASE_ANON_KEY", "").strip()
+    origin = env.get("PUBLIC_ORIGIN", "").strip()
+    requested = env.get("HOSTED") == "1" or any((url, db_url, service, public, origin))
+    if not requested:
+        return None
+    if not all((url, db_url, service, public, origin)):
+        raise RuntimeError("Hosted mode requires SUPABASE_URL, DATABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_ANON_KEY and PUBLIC_ORIGIN")
+    if service == public or public.startswith("sb_secret_") or service.startswith("sb_publishable_"):
+        raise RuntimeError("Use separate server-secret and browser-publishable keys")
+    try:
+        parsed = make_url(db_url)
+        sslmode = parsed.query.get("sslmode", "require")
+        if parsed.drivername != "postgresql+psycopg" or not parsed.host or sslmode not in ("require", "verify-ca", "verify-full"):
+            raise ValueError
+    except Exception:
+        raise RuntimeError("DATABASE_URL must use postgresql+psycopg with TLS (sslmode=require or stronger)") from None
+    return HostedConfig(https_origin(url, "SUPABASE_URL"), https_origin(origin, "PUBLIC_ORIGIN"), db_url, sslmode, service, public)
+
+
+def storage_headers(key):
+    headers = {"apikey": key}
+    # Legacy service_role JWTs used both headers; modern sb_secret_ keys are
+    # API keys, not Bearer JWTs. Never send one to a browser.
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = "Bearer " + key
+    return headers
+
+
+def bearer(headers):
+    value = headers.get("authorization", "")
+    if not value.startswith("Bearer "):
+        return None
+    token = value[7:]
+    if not token or len(token) > 8192 or any(c.isspace() for c in token):
+        return None
+    return token
+
+
+def is_demo_token(token):
+    return bool(re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", token))
+
+
+def is_loopback(host):
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except (ValueError, TypeError):
+        return False
+
+
+class RequestGuard:
+    """ASGI boundary: fail early on cross-origin, oversized and busy uploads.
+
+    Buffer at most MAX_AUDIO_BODY per upload before FastAPI's multipart parser.
+    Three simultaneous audio requests are allowed; the FFmpeg stage has a
+    separate process bound. Production proxy request-size/time/rate limits
+    remain required (including slow clients before body completion).
+    """
+
+    def __init__(self, app, hosted=None, low_resource=False):
+        self.app = app
+        self.hosted = hosted
+        self.uploads = threading.BoundedSemaphore(1 if low_resource else MAX_UPLOADS)
+        # Include the complete ASGI send, not only route processing: audio
+        # responses may be 24 MB, and a slow client can retain the buffer.
+        self.media = threading.BoundedSemaphore(1) if low_resource else None
+        connect = "'self'" + (" " + hosted.url if hosted else "")
+        self.headers = {
+            "referrer-policy": "no-referrer",
+            "x-frame-options": "DENY",
+            "x-content-type-options": "nosniff",
+            "cache-control": "private, no-store",
+            "permissions-policy": "microphone=(self), camera=(), geolocation=(), payment=()",
+            "content-security-policy": f"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src {connect}; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        }
+        if hosted:
+            self.headers["strict-transport-security"] = "max-age=31536000"
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = Headers(scope=scope)
+        method, path = scope["method"], scope["path"]
+        host = headers.get("host", "").lower()
+        origin = headers.get("origin")
+        peer = (scope.get("client") or ("", 0))[0]
+
+        async def secured_send(message):
+            if message["type"] == "http.response.start":
+                old = [(k, v) for k, v in message.get("headers", []) if k.decode().lower() not in self.headers]
+                message["headers"] = old + [(k.encode(), v.encode()) for k, v in self.headers.items()]
+            await send(message)
+
+        async def reject(code, detail):
+            await JSONResponse({"detail": detail}, status_code=code)(scope, receive, secured_send)
+
+        if self.hosted:
+            expected = urlsplit(self.hosted.origin).netloc
+            internal_health = path == "/healthz" and is_loopback(peer) and host.split(":")[0] in ("127.0.0.1", "localhost")
+            if host != expected and not internal_health:
+                return await reject(403, "Unexpected host")
+            if origin and origin != self.hosted.origin:
+                return await reject(403, "Unexpected origin")
+        else:
+            try:
+                supplied_host = urlsplit("//" + host).hostname
+            except ValueError:
+                supplied_host = None
+            test_client = peer == "testclient" and supplied_host == "testserver"
+            if not test_client and (not is_loopback(peer) or supplied_host not in ("localhost", "127.0.0.1", "::1")):
+                return await reject(403, "Local demo is loopback only")
+            if origin and origin != "http://" + host:
+                return await reject(403, "Unexpected origin")
+        if method not in ("GET", "HEAD") and headers.get("x-freq") != "1":
+            return await reject(403, "FREQ request header required")
+
+        if method in ("GET", "HEAD"):
+            if self.media is not None and path.startswith("/audio/"):
+                if not self.media.acquire(blocking=False):
+                    return await reject(429, "Audio playback is busy. Please retry.")
+                try:
+                    return await self.app(scope, receive, secured_send)
+                finally:
+                    self.media.release()
+            return await self.app(scope, receive, secured_send)
+
+        is_upload = method == "POST" and (
+            path.startswith("/stations/") and path.endswith("/drops")
+            or path.startswith("/segments/") and path.endswith("/replies")
+        )
+        limit = MAX_AUDIO_BODY if is_upload else MAX_CONTROL_BODY
+        length = headers.get("content-length")
+        if length is not None:
+            try:
+                n = int(length)
+                if n < 0:
+                    raise ValueError
+            except ValueError:
+                return await reject(400, "Invalid request length")
+            if n > limit:
+                return await reject(413, "Request too large")
+        acquired = False
+        if is_upload:
+            acquired = self.uploads.acquire(blocking=False)
+            if not acquired:
+                return await reject(429, "Audio uploads are busy. Please retry.")
+        try:
+            chunks, size = [], 0
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                chunk = message.get("body", b"")
+                size += len(chunk)
+                if size > limit:
+                    return await reject(413, "Request too large")
+                if chunk:
+                    chunks.append(chunk)
+                if not message.get("more_body"):
+                    break
+            body = b"".join(chunks)
+            del chunks
+            delivered = False
+            async def replay():
+                nonlocal delivered
+                if not delivered:
+                    delivered = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+            return await self.app(scope, replay, secured_send)
+        finally:
+            if acquired:
+                self.uploads.release()

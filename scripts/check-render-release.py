@@ -1,0 +1,51 @@
+"""Read-only release audit. Prints counts/paths, never credential values."""
+import hashlib
+import re
+import subprocess
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=root)
+
+candidates = set(git("ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0")) - {""}
+# A deliberate audited release tree, not blanket staging. Refuse private env,
+# database/media cache, local build output, keys, archives and symlinks.
+blocked = []
+for name in candidates:
+    p = Path(name)
+    if ((p.name.startswith(".env") and p.name != ".env.example") or p.name == "freq-runtime.env"
+            or any(part in {".data", ".venv", "node_modules", ".tools", ".exact", "__pycache__", ".git", ".ruff_cache", ".pytest_cache", ".fallow", "test-results", "playwright-report"} for part in p.parts)
+            or p.parts[:2] in (("ios", "build"), ("android", "build"))
+            or p.suffix in {".db", ".sqlite", ".sqlite3", ".pem", ".key", ".keystore", ".apk", ".ipa", ".zip", ".p12"}
+            or (root / p).is_symlink()):
+        blocked.append(name)
+if blocked:
+    raise SystemExit("Unsafe candidate paths: " + str(sorted(blocked)))
+# Look for common live secret formats without reporting matched bytes. Known
+# tests use short dummy values and docs only describe variable names.
+patterns = [re.compile(rb"sb_secret_[A-Za-z0-9_-]{20,}"), re.compile(rb"sk_[A-Za-z0-9_-]{32,}"),
+            re.compile(rb"postgres(?:ql)?(?:\+\w+)?://[^\s:/]+:[^\s@]+@[^\s/]*\.supabase\.(?:com|co)"),
+            re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")]
+issues = []
+for name in sorted(candidates):
+    p = root / name
+    if p.is_file() and p.stat().st_size <= 10_000_000 and any(pattern.search(p.read_bytes()) for pattern in patterns):
+        issues.append(name)
+if issues:
+    raise SystemExit("Possible sensitive material in candidate paths (values suppressed): " + str(issues))
+index = (root / "dist/index.html").read_bytes()
+refs = re.findall(rb'/assets/(radio\.[0-9a-f]{12}\.js)', index)
+assert len(refs) == 1, "Expected exactly one current static JS asset"
+bundle = root / "dist/assets" / refs[0].decode()
+assert hashlib.sha256(bundle.read_bytes()).hexdigest()[:12] == bundle.name.split(".")[1], "Static bundle fingerprint mismatch"
+assert {p.name for p in bundle.parent.glob("*.js")} == {bundle.name}, "Unexpected stale static assets"
+assert {"dist/index.html", "dist/404.html", str(bundle.relative_to(root))} <= candidates
+assets = tuple((root / "radio/assets/concept").glob("*.png"))
+assert len(assets) == 20 and all(str(p.relative_to(root)) in candidates for p in assets)
+# Only the source/static data selected in Dockerfile + explicit .dockerignore.
+assert "COPY . ." not in (root / "Dockerfile").read_text()
+assert not re.search(r"(?im)^\s*(ARG|ENV)\s+(SUPABASE|SARVAM|DATABASE)", (root / "Dockerfile").read_text())
+assert (root / ".dockerignore").read_text().splitlines().count("*") == 1
+print(f"Release audit: {len(candidates)} Git candidate files, no forbidden paths or recognized secret signatures; {len(assets)} hardware assets, verified {bundle.name}; {bundle.stat().st_size} JS bytes")

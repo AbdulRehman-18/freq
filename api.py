@@ -1,8 +1,11 @@
 import hashlib
 import json
+import math
 import os
+import re
 import secrets
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -16,21 +19,35 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from server_security import (
+    MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
+    is_demo_token, storage_headers, low_resource_profile,
+)
 
 root = Path(os.getenv("DATA_DIR", ".data"))
-root.mkdir(exist_ok=True)
-url = os.getenv("SUPABASE_URL", "")
-service = os.getenv("SUPABASE_SERVICE_KEY", "")
-if os.getenv("HOSTED") == "1" and not url:
-    raise RuntimeError("Hosted mode requires Supabase")
-if url and (
-    not os.getenv("SUPABASE_ANON_KEY") or not service or not os.getenv("DATABASE_URL")
-):
-    raise RuntimeError("Missing hosted configuration")
-if not url and os.getenv("DATABASE_URL"):
-    raise RuntimeError("Missing authentication configuration")
-db = create_engine(os.getenv("DATABASE_URL", f"sqlite:///{root}/freq.db"))
-app = FastAPI(docs_url=None, redoc_url=None)
+root.mkdir(parents=True, exist_ok=True, mode=0o700)
+hosted = hosted_config(os.environ)
+low_resource = low_resource_profile(os.environ)
+url = hosted.url if hosted else ""
+service = hosted.service_key if hosted else ""
+public_key = hosted.public_key if hosted else ""
+db = create_engine(
+    hosted.db_url if hosted else f"sqlite:///{root}/freq.db",
+    connect_args={"sslmode": hosted.sslmode} if hosted else {"timeout": 5},
+    pool_pre_ping=bool(hosted),
+    hide_parameters=True,
+    **({"pool_size": 2, "max_overflow": 0, "pool_timeout": 5} if hosted and low_resource else {}),
+)
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
+SCHEMA_VERSION = 2
+MAX_EPISODE_CLIPS = 24
+MAX_PENDING_STATION = 72
+MAX_DROPS_PER_HOUR = 12
+OBJECT_STAGE_TTL = 3600
+conversion_slots = threading.BoundedSemaphore(1 if low_resource else 2)
 langs = ["en-IN", "hi-IN", "kn-IN"]
 
 
@@ -48,10 +65,10 @@ def check(ok, msg="Access denied", code=403):
 
 
 @contextmanager
-def transaction():
+def transaction(write=True):
     with db.begin() as c:
         if db.dialect.name == "sqlite":
-            c.exec_driver_sql("BEGIN IMMEDIATE")
+            c.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
         else:
             c.exec_driver_sql("SET LOCAL search_path TO freq, pg_catalog")
 
@@ -74,35 +91,87 @@ schema = {
 }
 
 
+# Additive migrations only; existing station/drop/episode schemas and data
+# stay intact. API and worker serialize startup under the same advisory lock.
+additional_schema = {
+    "schema_migrations": "version integer primary key, applied double precision",
+    "object_staging": "audio text primary key, expires double precision",
+    "upload_requests": "id text primary key, actor text, kind text, target text",
+    "service_status": "name text primary key, updated double precision, status text",
+}
+indexes = [
+    "create index if not exists member_person_idx on members(person,station)",
+    "create index if not exists episode_due_idx on episodes(status,lease,day)",
+    "create index if not exists drop_pending_idx on drops(station,episode,created)",
+    "create index if not exists drop_author_idx on drops(author,created)",
+    "create index if not exists reply_sender_idx on replies(sender,created)",
+    "create index if not exists reply_recipient_idx on replies(recipient,created)",
+    "create index if not exists reply_source_idx on replies(source)",
+    "create index if not exists invite_station_idx on invites(station,expires)",
+    "create index if not exists staging_expiry_idx on object_staging(expires)",
+]
+
+
 def init():
     with transaction() as q:
-        if url:
+        if hosted:
+            # A private bucket alone is insufficient if existing direct-client
+            # policies grant access. This is a dedicated FREQ project.
+            policy = q("select c.relrowsecurity as enabled from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='storage' and c.relname='objects'")
+            if not policy or not policy[0]["enabled"]:
+                raise RuntimeError("Supabase Storage objects must enforce row-level security")
+            grants = q("select policyname from pg_catalog.pg_policies where schemaname='storage' and tablename='objects' and ('public'=any(roles) or 'anon'=any(roles) or 'authenticated'=any(roles))")
+            if grants:
+                raise RuntimeError("Dedicated FREQ Storage must not grant direct public/anon/authenticated object access")
             q("select pg_advisory_xact_lock(8142298)")
             q("create schema if not exists freq")
-        for table, fields in schema.items():
+        for table, fields in {**schema, **additional_schema}.items():
             q(f"create table if not exists {table} ({fields})")
-            if url:
+            if hosted:
                 q(f"alter table {table} enable row level security")
+        for index in indexes:
+            q(index)
+        if hosted:
+            # Dedicated server-only schema; no direct anon/authenticated reads.
+            q("revoke all on schema freq from public")
+            q("revoke all on all tables in schema freq from public")
+            for role in ("anon", "authenticated"):
+                if q("select 1 from pg_roles where rolname=:role", role=role):
+                    q(f"revoke all on schema freq from {role}")
+                    q(f"revoke all on all tables in schema freq from {role}")
+        q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
 
 
+def verify_private_bucket():
+    if not hosted:
+        return
+    try:
+        res = httpx.get(url + "/storage/v1/bucket/freq", headers=storage_headers(service), timeout=8, follow_redirects=False, trust_env=False)
+        state = res.json() if res.is_success else {}
+        if not valid_private_bucket(state):
+            raise ValueError
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError):
+        raise RuntimeError("Hosted Storage bucket freq must be private, non-versioned and match the FREQ size/MIME policy") from None
+
+
+# A hosted process validates its private bucket *before* accessing any media.
+verify_private_bucket()
 init()
 
 
-@app.middleware("http")
-async def privacy(req, call_next):
-    if not url and req.headers.get("host", "").split(":")[0] not in (
-        "localhost",
-        "127.0.0.1",
-        "testserver",
-    ):
-        return Response(status_code=403)
-    if req.method != "GET" and req.headers.get("x-freq") != "1":
-        return Response(status_code=403)
-    res = await call_next(req)
-    res.headers["Referrer-Policy"] = "no-referrer"
-    res.headers["X-Frame-Options"] = "DENY"
-    res.headers["Cache-Control"] = "private, no-store"
-    return res
+@app.exception_handler(SQLAlchemyError)
+@app.exception_handler(httpx.HTTPError)
+async def upstream_failure(_request, _error):
+    return Response('{"detail":"Upstream service unavailable. Please retry."}', status_code=503, media_type="application/json")
+
+
+@app.get("/healthz")
+def health():
+    with transaction(write=False) as q:
+        version = q("select max(version) as v from schema_migrations")[0]["v"]
+        worker = q("select status,updated from service_status where name='worker'")
+    return {"status": "ok", "schema_version": version, "worker": worker[0]["status"] if worker else "not_started", "worker_recent": bool(worker and time.time() - worker[0]["updated"] < 120)}
 
 
 def lock_station(q, s):
@@ -121,34 +190,70 @@ def member(q, s, u, owner=False):
 
 
 def obj(k, method="GET", data=None):
-    if url:
-        r = httpx.request(
-            method,
-            url + "/storage/v1/object/freq/" + k,
-            content=data,
-            headers={
-                "apikey": service,
-                "Authorization": "Bearer " + service,
-                "Content-Type": "application/octet-stream",
-            },
-            timeout=40,
-        )
+    # Opaque immutable object identifiers; never accept file paths.
+    if not isinstance(k, str) or not re.fullmatch(r"[0-9a-f]{32}", k):
+        raise ValueError("Invalid media object id")
+    if hosted:
+        headers = {**storage_headers(service), "Cache-Control": "no-cache"}
+        if method == "GET":
+            with httpx.stream(
+                "GET", url + "/storage/v1/object/authenticated/freq/" + k,
+                headers=headers, timeout=40, follow_redirects=False, trust_env=False,
+            ) as r:
+                r.raise_for_status()
+                chunks, size = [], 0
+                for chunk in r.iter_bytes():
+                    size += len(chunk)
+                    if size > MAX_STORAGE_BYTES:
+                        raise ValueError("Stored media exceeds limit")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        if method == "POST":
+            r = httpx.request(
+                "POST", url + "/storage/v1/object/freq/" + k, content=data,
+                headers={**headers, "Content-Type": "application/octet-stream", "Cache-Control": "max-age=0", "x-upsert": "false"},
+                timeout=40, follow_redirects=False, trust_env=False,
+            )
+        else:
+            r = httpx.request(
+                "DELETE", url + "/storage/v1/object/freq", json={"prefixes": [k]},
+                headers=headers, timeout=40, follow_redirects=False, trust_env=False,
+            )
         if method != "DELETE" or r.status_code != 404:
             r.raise_for_status()
         return r.content
     p = root / k
     if method == "GET":
+        if p.stat().st_size > MAX_STORAGE_BYTES:
+            raise ValueError("Stored media exceeds limit")
         return p.read_bytes()
     if method == "POST":
-        p.write_bytes(data)
+        # Unique object IDs cannot overwrite previous recordings.
+        with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(data)
     else:
         p.unlink(missing_ok=True)
 
 
 def save(data):
+    # Used only by the local synthetic demo seed inside its transaction.
     k = uid()
     obj(k, "POST", data)
     return k
+
+
+def stage(data):
+    """Durably reserve an opaque object before any external/file upload."""
+    k = uid()
+    with transaction() as q:
+        q("insert into object_staging values (:k,:e)", k=k, e=time.time() + OBJECT_STAGE_TTL)
+    obj(k, "POST", data)
+    return k
+
+
+def promote(q, *keys):
+    for k in keys:
+        q("delete from object_staging where audio=:k", k=k)
 
 
 def convert(data, encode=False):
@@ -169,34 +274,28 @@ def convert(data, encode=False):
             "s16le",
         ]
     )
+    check(conversion_slots.acquire(timeout=3), "Audio processing busy. Please retry.", 503)
     try:
         r = subprocess.run(
             [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "pipe",
-                *fmt,
-                "-i",
-                "pipe:0",
-                "-vn",
-                *out,
-                "pipe:1",
+                "ffmpeg", "-v", "error", "-nostdin", "-threads", "1",
+                "-filter_threads", "1", "-protocol_whitelist", "pipe",
+                *fmt, "-i", "pipe:0", "-vn", "-threads", "1", *out, "pipe:1",
             ],
             input=data,
             capture_output=True,
-            timeout=40,
+            timeout=120 if low_resource and encode else 40,
             check=True,
         )
         check(
-            encode or 4800 <= len(r.stdout) <= 48000 * 60.1,
-            "Use a recording between 0.1 and 60 seconds.",
-            422,
+            (0 < len(r.stdout) <= MAX_STORAGE_BYTES) if encode else 4800 <= len(r.stdout) <= 48000 * 60.1,
+            "Use a recording between 0.1 and 60 seconds.", 422,
         )
         return r.stdout
     except subprocess.SubprocessError:
-        raise HTTPException(422, "Cannot decode audio")
+        raise HTTPException(422, "Cannot decode audio") from None
+    finally:
+        conversion_slots.release()
 
 
 def station(q, u, name, freq, zone, alarm, lang):
@@ -269,28 +368,37 @@ def seed(q, u):
 
 
 def user(request: Request):
-    token = request.headers.get("authorization", "").removeprefix("Bearer ")
-    check(token, code=401)
-    if url:
-        r = httpx.get(
-            url + "/auth/v1/user",
-            headers={"apikey": service, "Authorization": "Bearer " + token},
-        )
-        check(r.is_success, code=401)
-        u = r.json()["id"]
-    else:
-        check(len(token) >= 32)
-        u = digest(token)
-    with transaction() as q:
-        if (
-            q(
-                "insert into profiles values (:u,:n) on conflict do nothing returning id",
-                u=u,
-                n="Alex" if not url else "Listener",
+    token = bearer(request.headers)
+    check(token, "Sign in to continue", 401)
+    if hosted:
+        try:
+            # Only the browser-publishable project key and the actual user's
+            # JWT are sent to Auth. A database/service key is not a user.
+            r = httpx.get(
+                url + "/auth/v1/user",
+                headers={"apikey": public_key, "Authorization": "Bearer " + token},
+                timeout=6, follow_redirects=False, trust_env=False,
             )
-            and not url
-        ):
-            seed(q, u)
+            if r.status_code >= 500 or r.status_code == 429:
+                raise HTTPException(503, "Authentication unavailable. Please retry.")
+            check(r.is_success, "Sign in to continue", 401)
+            u = str(UUID(r.json()["id"]))
+        except httpx.HTTPError:
+            raise HTTPException(503, "Authentication unavailable. Please retry.") from None
+        except (TypeError, KeyError, ValueError, AttributeError):
+            raise HTTPException(401, "Sign in to continue") from None
+    else:
+        check(is_demo_token(token), "Invalid local demo identity", 401)
+        u = digest(token)
+    with transaction(write=False) as q:
+        exists = q("select id from profiles where id=:u", u=u)
+    if not exists:
+        with transaction() as q:
+            if q(
+                "insert into profiles values (:u,:n) on conflict do nothing returning id",
+                u=u, n="Alex" if not hosted else "Listener",
+            ) and not hosted:
+                seed(q, u)
     return u
 
 
@@ -299,9 +407,9 @@ User = Depends(user)
 
 @app.get("/state")
 def state(u=User):
-    with transaction() as q:
+    with transaction(write=False) as q:
         stations = q(
-            "select s.* from stations s join members m on m.station=s.id where m.person=:u order by freq",
+            "select s.* from stations s join members m on m.station=s.id where m.person=:u order by cast(freq as double precision),s.id",
             u=u,
         )
         for s in stations:
@@ -349,7 +457,7 @@ def replies(u, q):
 
 @app.get("/replies")
 def inbox(u=User):
-    with transaction() as q:
+    with transaction(write=False) as q:
         return replies(u, q)
 
 
@@ -361,10 +469,10 @@ def profile(name: str = Form(min_length=1, max_length=32), u=User):
 
 class Settings(BaseModel):
     name: str = Field(min_length=1, max_length=36)
-    freq: float = Field(ge=88, le=108)
-    zone: str
+    freq: float = Field(ge=88, le=108, allow_inf_nan=False)
+    zone: str = Field(min_length=1,max_length=64)
     alarm: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    lang: str
+    lang: str = Field(min_length=1,max_length=8)
 
 
 @app.post("/stations")
@@ -396,6 +504,7 @@ def settings(data: Settings, sid: str = "", u=User):
 def invite(s: str, u=User):
     with transaction() as q:
         member(q, s, u, True)
+        lock_station(q,s)
         token = secrets.token_urlsafe()
         q(
             "insert into invites values (:k,:s,:t,5)",
@@ -410,12 +519,16 @@ def invite(s: str, u=User):
 def revoke(s: str, k: str, u=User):
     with transaction() as q:
         member(q, s, u, True)
+        lock_station(q,s)
         q("delete from invites where station=:s and token=:k", s=s, k=k)
 
 
 @app.post("/invites/redeem")
-def redeem(token: str = Form(), u=User):
+def redeem(token: str = Form(min_length=16, max_length=128), u=User):
     with transaction() as q:
+        candidates=q("select station from invites where token=:k", k=digest(token))
+        check(candidates,"Invitation expired or revoked")
+        lock_station(q,candidates[0]["station"])
         row = q(
             "update invites set remaining=remaining-1 where token=:k and remaining>0 and expires>:t returning station",
             k=digest(token),
@@ -439,6 +552,7 @@ def purge(q, *keys):
     for key in keys:
         if key:
             q("insert into garbage values (:k) on conflict do nothing", k=key)
+            q("delete from object_staging where audio=:k", k=key)
 
 
 def remove(q, d):
@@ -460,11 +574,15 @@ def remove(q, d):
 
 def clean():
     with transaction() as q:
-        for row in q("select audio from garbage limit 50"):
-            try:
-                obj(row["audio"], "DELETE")
-            except httpx.HTTPError:
-                continue
+        for row in q("select audio from object_staging where expires<:t limit 50", t=time.time()):
+            purge(q, row["audio"])
+        keys = q("select audio from garbage limit 50")
+    for row in keys:
+        try:
+            obj(row["audio"], "DELETE")
+        except (httpx.HTTPError, OSError, ValueError):
+            continue
+        with transaction() as q:
             q("delete from garbage where audio=:k", k=row["audio"])
 
 
@@ -486,6 +604,10 @@ def kick(s: str, p: str, u=User):
         lock_station(q, s)
         check(p != u)
         q("delete from members where station=:s and person=:p", s=s, p=p)
+        # A removed member may know older multi-use invitation URLs.
+        q("delete from invites where station=:s",s=s)
+        for reply in q("delete from replies where sender=:p and source in (select id from drops where station=:s) returning audio", s=s, p=p):
+            purge(q, reply["audio"])
         for d in q("select * from drops where station=:s and author=:p", s=s, p=p):
             remove(q, d)
     clean()
@@ -504,6 +626,8 @@ def upload(
     u=User,
 ):
     key = digest(u + str(request_id))
+    kind, target = ("reply", d) if d else ("drop", s)
+    check(math.isfinite(offset), "Invalid playback offset", 422)
 
     def validate(q):
         if d:
@@ -523,54 +647,92 @@ def upload(
             )
             return row
         member(q, s, u)
-        check(lang in langs)
+        check(lang in langs, "Invalid language", 422)
 
-    with transaction() as q:
+    def existing(q):
+        recorded = q("select * from upload_requests where id=:k", k=key)
+        drop = q("select station,author from drops where id=:k", k=key)
+        reply = q("select source,sender from replies where id=:k", k=key)
+        if recorded:
+            check(recorded[0] == dict(id=key, actor=u, kind=kind, target=target),
+                  "Request already used for another recording", 409)
+            check((drop if kind == "drop" else reply), "Recording was deleted", 409)
+            return True
+        # Preserve UUID idempotency for records made before this migration.
+        if drop or reply:
+            check(
+                (kind == "drop" and drop == [dict(station=s, author=u)])
+                or (kind == "reply" and reply == [dict(source=d, sender=u)]),
+                "Request already used for another recording", 409,
+            )
+            return True
+        return False
+
+    def quota(q):
+        cutoff = time.time() - 3600
+        count = q("select (select count(*) from drops where author=:u and created>:t) + (select count(*) from replies where sender=:u and created>:t) as n", u=u,t=cutoff)[0]["n"]
+        check(count < MAX_DROPS_PER_HOUR, "Recording limit reached. Please try later.", 429)
+        if not d:
+            count = q("select count(*) as n from drops where station=:s and episode is null", s=s)[0]["n"]
+            check(count < MAX_PENDING_STATION, "Station has too many pending recordings", 429)
+
+    with transaction(write=False) as q:
         validate(q)
-        if q(
-            "select id from drops where id=:k union select id from replies where id=:k",
-            k=key,
-        ):
+        if existing(q):
             return key
-    data = audio.file.read(8_000_001)
-    check(len(data) <= 8_000_000, "Audio too large", 413)
+        quota(q)
+    data = audio.file.read(MAX_AUDIO_BYTES + 1)
+    check(len(data) <= MAX_AUDIO_BYTES, "Audio too large", 413)
     pcm = convert(data)
-    with transaction() as q:
+    keys = []
+    try:
         if d:
-            for match in q("select station from drops where id=:d", d=d):
-                lock_station(q, match["station"])
+            keys.append(stage(convert(pcm, True)))
         else:
-            lock_station(q, s)
-        row = validate(q)
-        if row:
-            k = save(convert(pcm, True))
-            if q(
-                "insert into replies values (:k,:u,:a,:d,:o,:f,:t) on conflict do nothing returning id",
-                k=key,
-                u=u,
-                a=row["author"],
-                d=d,
-                o=offset,
-                f=k,
-                t=time.time(),
-            ):
+            keys.append(stage(data))
+            keys.append(stage(pcm))
+        with transaction() as q:
+            if hosted:
+                q("select id from profiles where id=:u for update",u=u)
+            if d:
+                for match in q("select station from drops where id=:d", d=d):
+                    lock_station(q, match["station"])
+            else:
+                lock_station(q, s)
+            row = validate(q)
+            # Unique request ID arbitrates concurrent cross-station retries.
+            if existing(q):
+                purge(q, *keys)
+                return key
+            quota(q)
+            if not q("insert into upload_requests values (:k,:u,:kind,:target) on conflict do nothing returning id", k=key,u=u,kind=kind,target=target):
+                check(existing(q), "Request conflict", 409)
+                purge(q, *keys)
+                return key
+            if row:
+                q(
+                    "insert into replies values (:k,:u,:a,:d,:o,:f,:t)",
+                    k=key,u=u,a=row["author"],d=d,o=offset,f=keys[0],t=time.time(),
+                )
                 q("update episodes set sent=sent+1 where id=:e", e=row["episode"])
             else:
-                purge(q, k)
-        else:
-            raw, f = save(data), save(pcm)
-            if not q(
-                "insert into drops values (:k,:s,:u,:r,:f,:c,:l,'{}',null,:t) on conflict do nothing returning id",
-                k=key,
-                s=s,
-                u=u,
-                r=raw,
-                f=f,
-                c=int(consent),
-                l=lang,
-                t=time.time(),
-            ):
-                purge(q, raw, f)
+                q(
+                    "insert into drops values (:k,:s,:u,:r,:f,:c,:l,'{}',null,:t)",
+                    k=key,s=s,u=u,r=keys[0],f=keys[1],c=int(consent),l=lang,t=time.time(),
+                )
+            promote(q,*keys)
+    except Exception:
+        # Unpublished objects are already durably staged and can always be
+        # recovered by GC even if this immediate cleanup transaction fails.
+        if keys:
+            try:
+                with transaction() as q:
+                    for k in keys:
+                        if q("select 1 from object_staging where audio=:k",k=k):
+                            purge(q,k)
+            except Exception:
+                pass
+        raise
     return key
 
 
@@ -587,7 +749,7 @@ def queue(q, s, manual=False):
     if rows:
         if manual and rows[0]["status"] == "failed":
             q(
-                "update episodes set attempts=0,status='queued',lease=0 where id=:e",
+                "update episodes set attempts=0,status='queued',lease=0,revision=revision+1 where id=:e",
                 e=rows[0]["id"],
             )
         return rows[0]["id"]
@@ -601,9 +763,9 @@ def queue(q, s, manual=False):
         day=day,
     ):
         q(
-            "update drops set episode=:e where station=:s and episode is null",
+            "update drops set episode=:e where id in (select id from drops where station=:s and episode is null order by created,id limit :n)",
             s=sid,
-            e=e,
+            e=e,n=MAX_EPISODE_CLIPS,
         )
         return e
     return q("select id from episodes where station=:s and day=:day", s=sid, day=day)[
@@ -619,7 +781,7 @@ def broadcast(s: str, u=User):
 
 @app.get("/stations/{s}/episodes")
 def archive(s: str, u=User):
-    with transaction() as q:
+    with transaction(write=False) as q:
         member(q, s, u)
         return q(
             "select day,id from episodes where station=:s and status='ready' order by day desc",
@@ -629,7 +791,7 @@ def archive(s: str, u=User):
 
 @app.get("/episodes/{e}")
 def episode(e: str, u=User):
-    with transaction() as q:
+    with transaction(write=False) as q:
         rows = q(
             "select station,status,manifest,revision from episodes where id=:e", e=e
         )
@@ -650,25 +812,34 @@ def listen(e: str, u=User):
 
 @app.get("/audio/{key}")
 def media(key: str, u=User):
-    with transaction() as q:
+    def authorized(q):
         rows = q(
             "select audio,station from episodes where id=:k and status='ready' union all select r.audio,d.station from replies r join drops d on r.source=d.id where r.id=:k and (r.sender=:u or r.recipient=:u)",
-            k=key,
-            u=u,
+            k=key,u=u,
         )
-        check(rows)
+        check(rows and rows[0]["audio"])
         member(q, rows[0]["station"], u)
-        data = obj(rows[0]["audio"])
+        return rows[0]["audio"]
+    with transaction(write=False) as q:
+        k = authorized(q)
+    try:
+        data = obj(k)
+    except FileNotFoundError:
+        raise HTTPException(404, "Recording unavailable") from None
+    # Revocation during a slow storage fetch must not release the bytes.
+    with transaction(write=False) as q:
+        check(authorized(q) == k)
     return Response(data, media_type="audio/mpeg")
 
 
 @app.get("/config")
 def config():
-    return {"url": url, "key": os.getenv("SUPABASE_ANON_KEY", "")}
+    return {"url": url, "key": public_key}
 
 
-if Path("dist/index.html").exists():
+dist = Path(os.getenv("DIST_DIR", "dist"))
+if (dist / "index.html").is_file():
     from fastapi.staticfiles import StaticFiles
 
     app.mount("/fonts", StaticFiles(directory="radio/assets"), name="fonts")
-    app.mount("/", StaticFiles(directory="dist", html=True), name="radio")
+    app.mount("/", StaticFiles(directory=dist, html=True), name="radio")

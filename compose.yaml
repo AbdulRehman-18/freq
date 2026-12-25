@@ -4,9 +4,30 @@ services:
     env_file: .env
     ports:
       - '127.0.0.1:8000:8000'
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=48m,mode=1777
+    cpus: 1.5
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).read()"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
   worker:
     build: .
     env_file: .env
     command: python worker.py
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=48m,mode=1777
+    cpus: 1.0
+    mem_limit: 512m
     depends_on:
-      - api
+      api:
+        condition: service_healthy

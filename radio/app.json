@@ -1,6 +1,27 @@
 {
- "name":"FREQ. — Family radio", "lang":"en",
- "app":{"id":"fm.freq.family","name":"FREQ."},
- "data":["ui","panel","captions"],
- "host":{"web":{"head":[{"script":{"defer":true,"src":"/assets/radio.js"}}]}}
+  "name": "FREQ. — Family radio",
+  "lang": "en",
+  "app": {
+    "id": "fm.freq.family",
+    "name": "FREQ."
+  },
+  "data": [
+    "ui",
+    "panel",
+    "captions",
+    "mode",
+    "freqscreen"
+  ],
+  "host": {
+    "web": {
+      "head": [
+        {
+          "script": {
+            "defer": true,
+            "src": "/assets/radio.js"
+          }
+        }
+      ]
+    }
+  }
 }

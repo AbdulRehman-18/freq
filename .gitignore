@@ -6,7 +6,14 @@ node_modules
 __pycache__
 .pytest_cache
 *.tsbuildinfo
-dist/
+# Exact static release output is checked in for reproducible Render deploys.
+# Rebuild and audit it before each release; never commit emitter caches.
+dist/*
+!dist/index.html
+!dist/404.html
+!dist/assets/
+dist/assets/*
+!dist/assets/radio.*.js
 radio/assets/radio.js
 radio/.exact/
 test-results/
@@ -15,3 +22,12 @@ playwright-report/
 .fallow/
 .tools/
 .exact-home
+
+# Local iOS hybrid development build only
+ios/build/
+
+# Local Android debug hybrid output and signing key
+android/build/
+
+.ruff_cache/
+freq-runtime.env

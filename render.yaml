@@ -1,0 +1,21 @@
+# Exactly one Free web service. No Render worker, database, disk or preview.
+# Configure the runtime secret file in the Dashboard before starting.
+previews:
+  generation: "off"
+services:
+  - type: web
+    name: freq-radio
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python scripts/serve-render.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOSTED
+        value: "1"
+      - key: FREQ_RENDER_PROFILE
+        value: "1"

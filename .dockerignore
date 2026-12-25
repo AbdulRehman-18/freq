@@ -1,7 +1,27 @@
+# Deny every path except the runtime release allowlist. Render secret files
+# are copied into the build context root by the platform, so never COPY . .
 *
 !Dockerfile
 !api.py
 !worker.py
+!server_security.py
 !requirements.txt
+!scripts/
+scripts/*
+!scripts/serve-render.py
 !dist/
+dist/*
+!dist/index.html
+!dist/404.html
+!dist/assets/
+dist/assets/*
+!dist/assets/radio.*.js
 !radio/
+radio/*
+!radio/assets/
+radio/assets/*
+!radio/assets/*.woff2
+!radio/assets/*-license.txt
+!radio/assets/concept/
+radio/assets/concept/*
+!radio/assets/concept/*.png

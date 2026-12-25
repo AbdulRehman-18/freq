@@ -3,87 +3,115 @@ routes nav:
 
 component App:
   view:
-    column data-ui="root" data-captions="false":
+    column data-ui="root" data-captions="false" data-mode="home" data-freqscreen="radio":
       head title="FREQ. — Family radio" description="A private radio station for your family."
-      row data-ui="header":
-        button "FREQ." data-ui="logo" data-panel=""
-        row data-ui="nav":
-          button "Radio" data-ui="radio" data-panel=""
-          button "Cassettes" data-ui="archive" data-panel="Cassettes"
-          button "Inbox" data-ui="inbox" data-panel="Inbox"
-        row data-ui="account":
-          button "Invite" data-ui="invite" data-panel="Invite family"
-          button "A" data-ui="profile" aria-label="Profile" data-panel="Profile"
+      Header()
       column data-ui="main":
-        row data-ui="heading":
-          column data-ui="identity":
-            text "PRIVATE STATION" data-ui="private"
-            button "Family Chaos FM" data-ui="station" data-panel="Stations"
-          row data-ui="group":
-            button "Members" data-ui="members" data-panel="Members"
-            button "Settings" data-ui="settings" aria-label="Station settings" data-panel="Station settings"
-        row data-ui="case":
-          column data-ui="left":
-            row data-ui="badge":
-              text "FREQ." data-ui="mark"
-              text "" data-ui="stripes"
-            text "" data-ui="grill"
-            text "FM STEREO   •   FR–01" data-ui="model"
-          column data-ui="right":
-            column data-ui="screen":
-              column data-ui="lcd":
-                row data-ui="display":
-                  text "FM" data-ui="fm"
-                  text "98.3" data-ui="digits"
-                  text "MHz" data-ui="mhz"
-                  text "ST" data-ui="signal"
-                row data-ui="scale":
-                  text "88"
-                  text "92"
-                  text "96"
-                  text "100"
-                  text "104"
-                  text "108"
-            column data-ui="tuner":
-              text "TUNING"
-              button "Tune" aria-label="Tune station" data-ui="dial"
-            button data-ui="door" aria-label="Browse cassettes" data-panel="Cassettes":
-              column data-ui="tape":
-                row data-ui="label":
-                  text "A"
-                  text "Family Chaos FM" data-ui="tape-name"
-                  text "C60"
-                row data-ui="window":
-                  text "" data-ui="reel"
-                  text "" data-ui="spool"
-                  text "" data-ui="reel"
-                text "TYPE I    •    NORMAL" data-ui="tapefoot"
-            column data-ui="volume":
-              text "VOLUME"
-              row data-ui="gain":
-                button "Mute" data-ui="mute" aria-label="Mute or restore"
-                input type="range" min=0 max=100 data-ui="level" aria-label="Volume"
-            row data-ui="keys":
-              button "REC" data-ui="record" aria-label="Record" data-panel="Record"
-              button "PREV" data-ui="previous" aria-label="Previous"
-              button "PLAY" data-ui="play" aria-label="Play"
-              button "NEXT" data-ui="next" aria-label="Next"
-              button "EJECT" data-ui="eject" aria-label="Eject" data-panel="Cassettes"
-        row data-ui="player":
-          row data-ui="now":
-            text "" data-ui="art"
-            column:
-              text "Ready" data-ui="speaker"
-              text "Connecting…" data-ui="details"
-          row data-ui="timeline":
-            text "0:00" data-ui="elapsed"
-            input type="range" min=0 max=100 data-ui="seek" aria-label="Seek"
-            text "0:00" data-ui="duration"
-          row data-ui="actions":
-            button "CC" data-ui="cc" aria-label="Captions" aria-pressed=false
-            button "Reply" data-ui="reply" data-panel="Reply"
+        RadioFace()
+        Tonight()
+        Cassette()
+        Player()
+        Broadcast()
         column data-ui="transcript":
           text "" data-ui="words"
-        row data-ui="schedule":
-          text "Daily broadcast" data-ui="alarm"
-          button "Broadcast now" data-ui="broadcast"
+        row data-ui="account":
+          button "Invite family" data-ui="invite" aria-label="Invite family" data-panel="Invite family"
+          button "?" data-ui="profile" aria-label="Profile" data-panel="Profile"
+
+component Header:
+  view:
+    row data-ui="header":
+      row data-ui="head-content":
+        button "FREQ." data-ui="logo" aria-label="FREQ. Radio" data-panel=""
+        button "PRIVATE STATION" data-ui="station" aria-label="Choose station" data-panel="Stations"
+        row data-ui="group":
+          button "Members" data-ui="members" aria-label="Station members" data-panel="Members"
+          button "Settings" data-ui="settings" aria-label="Station settings" data-panel="Station settings"
+      row data-ui="nav":
+        button "Radio" data-ui="radio" data-panel="" aria-current="page"
+        button "Replies" data-ui="inbox" data-panel="Inbox"
+        button "Archive" data-ui="archive" data-panel="Cassettes"
+
+component RadioFace:
+  view:
+    column data-ui="case":
+      row data-ui="chassis":
+        text "FREQ." data-ui="mark"
+        text "FM STEREO • FR–01" data-ui="model"
+      row data-ui="rack":
+        column data-ui="screen":
+          column data-ui="lcd":
+            row data-ui="display":
+              text "FM" data-ui="fm"
+              text "– – . –" data-ui="digits"
+              text "MHz" data-ui="mhz"
+              text "ST" data-ui="signal"
+            text "Connecting…" data-ui="lcd-station"
+            row data-ui="scale":
+              text "88.0"
+              text "108.0"
+        column data-ui="tuner":
+          text "TUNING"
+          button "Tune" aria-label="Tune station" data-ui="dial"
+      row data-ui="keys":
+        button "RECORD" data-ui="record" aria-label="Record" data-panel="Record"
+        button "PLAY" data-ui="play" aria-label="Play"
+
+component Tonight:
+  view:
+    row data-ui="schedule-card":
+      text "Tonight's broadcast" data-ui="schedule-title"
+      row data-ui="schedule-members"
+
+component Cassette:
+  view:
+    column data-ui="cassette-card":
+      button data-ui="door" aria-label="Browse cassettes" data-panel="Cassettes":
+        text "CASSETTE ARCHIVE" data-ui="cassette-plate"
+        column data-ui="tape":
+          row data-ui="label":
+            text "A"
+            text "Blank tape" data-ui="tape-name"
+            text "FM"
+          row data-ui="window":
+            text "" data-ui="reel"
+            text "" data-ui="spool"
+            text "" data-ui="reel"
+          text "TYPE I • NORMAL" data-ui="tapefoot"
+      row data-ui="cassette-meta":
+        text "No cassette loaded" data-ui="cassette-date"
+        text "–:––" data-ui="cassette-length"
+        button "Archive" data-ui="archive-link" aria-label="Browse cassette archive" data-panel="Cassettes"
+
+component Player:
+  view:
+    column data-ui="player":
+      row data-ui="now":
+        text "" data-ui="art"
+        column data-ui="speaker-copy":
+          text "Ready" data-ui="speaker"
+          text "Connecting…" data-ui="details"
+      row data-ui="actions":
+        button "CC" data-ui="cc" aria-label="Captions" aria-pressed=false
+        button "Reply" data-ui="reply" data-panel="Reply"
+      row data-ui="timeline":
+        text "0:00" data-ui="elapsed"
+        row data-ui="seek-slot"
+        text "0:00" data-ui="duration"
+      row data-ui="transport-controls":
+        button "PREV" data-ui="previous" aria-label="Previous"
+        button "NEXT" data-ui="next" aria-label="Next"
+        button "EJECT" data-ui="eject" aria-label="Eject" data-panel="Cassettes"
+        row data-ui="volume":
+          text "VOLUME"
+          row data-ui="gain":
+            button "Mute" data-ui="mute" aria-label="Mute or restore"
+            row data-ui="level-slot"
+
+component Broadcast:
+  view:
+    column data-ui="broadcast-controls":
+      text "Daily broadcast" data-ui="alarm"
+      row data-ui="schedule":
+        text "Loading station…" data-ui="schedule-meta"
+        button "Broadcast now" data-ui="broadcast"

@@ -7,4 +7,4 @@ EXACT=${EXACT:-$EXACT_HOME/target/debug/exact}
 export PATH="$EXACT_HOME/target/debug:$PATH"
 bun build web.ts --outfile radio/assets/radio.js --minify --target browser
 "$EXACT" check web radio
-"$EXACT" --static-web build radio --out dist
+"$EXACT" --static-web build radio --out "${DIST_DIR:-dist}"
