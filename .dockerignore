@@ -5,6 +5,8 @@
 !api.py
 !worker.py
 !server_security.py
+!language_support.py
+!languages.json
 !requirements.txt
 !scripts/
 scripts/*

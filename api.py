@@ -48,7 +48,7 @@ MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
 OBJECT_STAGE_TTL = 3600
 conversion_slots = threading.BoundedSemaphore(1 if low_resource else 2)
-langs = ["en-IN", "hi-IN", "kn-IN"]
+from language_support import LANGS as langs
 
 
 def uid():

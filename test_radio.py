@@ -168,12 +168,11 @@ def test_mixed_consent_daily_show(monkeypatch):
     e = host.get(base + "/episodes").json()[0]["id"]
     parts = api.json.loads(host.get("/episodes/" + e).json()["manifest"])
     assert [p["id"] for p in parts] == ["host-" + opted, opted, private]
-    assert parts[1]["captions"]["kn-IN"] == "ನಮಸ್ಕಾರ"
+    assert parts[1]["captions"] == {"en-IN":"A fictional greeting","hi-IN":"नमस्ते"}
     assert parts[2]["captions"] == {}
     assert parts[1]["end"] == parts[2]["start"]
     assert sent == [
         "speech-to-text",
-        "translate",
         "translate",
         "v2/chat/completions",
         "text-to-speech",
@@ -380,3 +379,88 @@ def test_private_bucket_metadata_policy():
                   {"file_size_limit":MAX_STORAGE_BYTES+1},{"allowed_mime_types":["audio/mpeg"]},
                   {"allowed_mime_types":["*/*"]},{"allowed_mime_types":None}):
         assert not valid_private_bucket({**expected,**other})
+
+
+def test_all_supported_language_workflows_and_cost_bounded_cache(monkeypatch):
+    """Real API + worker + composed audio using controlled synthetic provider
+    responses. This confirms requests/permissions and each locale's pipeline,
+    not live provider recognition or voice quality."""
+    from language_support import PROFILES, LANGS, caption_targets
+    import base64, json
+    assert len(LANGS)==11 and "od-IN" in LANGS and "or-IN" not in LANGS
+    assert len(set(LANGS))==11
+    monkeypatch.setattr(worker,"KEY","fictional-test-key")
+    for i,source in enumerate(LANGS):
+        selected=LANGS[(i+1)%len(LANGS)]
+        client=account()
+        config=dict(name="Fictional locale test",freq=97.5,zone="Asia/Kolkata",alarm="20:00",lang=selected)
+        created=client.post("/stations",json=config);assert created.is_success
+        sid=created.json();base=f"/stations/{sid}"
+        drop=client.post(base+"/drops",files={"audio":("fictional.mp3",sample,"audio/mpeg")},data={"request_id":uuid4().hex,"consent":"true","lang":source});assert drop.is_success
+        real_id=drop.json();expected_targets=caption_targets(source,selected);calls=[]
+        def provider(e,path,**args):
+            calls.append((path,args.get("json",{}).get("target_language_code")))
+            if path=="speech-to-text":
+                assert args["data"]=={"model":"saaras:v4","mode":"codemix","language_code":source}
+                assert args["files"]["file"][0]=="clip.wav"
+                return {"transcript":PROFILES[source]["host"][1]}
+            if path=="translate":
+                body=args["json"];t=body["target_language_code"]
+                assert t in expected_targets and t!=source and body["source_language_code"]==source
+                assert body["model"]=="sarvam-translate:v1" and body["input"]==PROFILES[source]["host"][1]
+                return {"translated_text":PROFILES[t]["host"][1]}
+            if path=="v2/chat/completions":
+                body=args["json"];payload=json.loads(body["messages"][1]["content"])
+                assert body["model"]=="sarvam-105b" and body["reasoning_effort"]=="none"
+                assert payload["id"]==real_id and payload["options"]==PROFILES[selected]["host"] and payload["allowed_choices"]==[0,1]
+                assert payload["transcript"]==PROFILES[source]["host"][1]
+                return {"choices":[{"message":{"content":json.dumps({"id":real_id,"choice":1})}}]}
+            if path=="text-to-speech":
+                assert args["json"]["model"]=="bulbul:v3" and args["json"]["language_code"]==selected
+                assert args["json"]["text"]==PROFILES[selected]["host"][1]
+                return {"audios":[base64.b64encode(sample).decode()]}
+            raise AssertionError(path)
+        monkeypatch.setattr(worker,"call",provider)
+        eid=client.post(base+"/episodes").json();worker.tick(False)
+        e=client.get("/episodes/"+eid);assert e.is_success and e.json()["status"]=="ready"
+        parts=json.loads(e.json()["manifest"]);assert [p["id"] for p in parts]==["host-"+real_id,real_id]
+        assert parts[0]["captions"]=={selected:PROFILES[selected]["host"][1]}
+        assert parts[0]["end"]==parts[1]["start"] and parts[0]["end"]>0
+        assert set(parts[1]["captions"])=={source,*expected_targets}
+        assert len(calls)==3+len(expected_targets)
+        assert [t for path,t in calls if path=="translate"]==list(expected_targets)
+        assert client.get("/audio/"+eid).headers["content-type"]=="audio/mpeg"
+        # Cached caption variants are not re-requested on a later regeneration.
+        with api.transaction(write=False) as q:
+            row=q("select * from drops where id=:id",id=real_id)[0];stored=json.loads(row["captions"])
+        assert stored==parts[1]["captions"]
+        before=len(calls);assert worker.captions({},row,b"",selected)==stored;assert len(calls)==before
+    # Reject incorrect endpoint code and non-supported languages at both boundaries.
+    c=account();config=dict(name="Locale rejection",freq=90.2,zone="Asia/Kolkata",alarm="20:00",lang="or-IN")
+    assert c.post("/stations",json=config).status_code==422
+    config['lang']='od-IN';sid=c.post("/stations",json=config).json()
+    assert c.post(f"/stations/{sid}/drops",files={"audio":("fictional.mp3",sample,"audio/mpeg")},data={"request_id":uuid4().hex,"consent":"true","lang":"fr-FR"}).status_code==422
+
+
+def test_sarvam_attempt_budget_and_quota_failure_stop(monkeypatch):
+    client=account();sid=station(client);drop=send(client,f"/stations/{sid}/drops",ai=True);assert drop.is_success
+    eid=client.post(f"/stations/{sid}/episodes").json()
+    with api.transaction() as q:
+        q("update episodes set status='working',attempts=1,calls=:n where id=:e",n=worker.MAX_AI_CALLS_PER_EPISODE,e=eid)
+        e=q("select * from episodes where id=:e",e=eid)[0]
+    monkeypatch.setattr(worker,"KEY","fictional-test-key")
+    actual=[]
+    class Exhausted:
+        status_code=402
+        is_success=False
+    def provider(*args,**kwargs):
+        actual.append('mock quota response');return Exhausted()
+    monkeypatch.setattr(worker.httpx,"post",provider)
+    assert worker.call(e,"translate",json={})=={} and actual==[]
+    with api.transaction() as q:
+        q("update episodes set calls=0 where id=:e",e=eid)
+    assert worker.call(e,"translate",json={})=={} and len(actual)==1
+    assert worker.call(e,"text-to-speech",json={})=={} and len(actual)==1
+    with api.transaction() as q:
+        row=q("select calls from episodes where id=:e",e=eid)[0];assert row['calls']==1
+        q("update episodes set status='failed',lease=0 where id=:e",e=eid)

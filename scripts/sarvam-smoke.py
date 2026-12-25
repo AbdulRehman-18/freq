@@ -142,7 +142,7 @@ try:
             "saaras_source_transcription":speech_locale_valid,
             "english_caption":bool(captions.get("en-IN")),
             "hindi_caption":bool(re.search(r"[\u0900-\u097f]",captions.get("hi-IN",""))),
-            "kannada_caption":bool(re.search(r"[\u0c80-\u0cff]",captions.get("kn-IN",""))),
+            **({"kannada_caption":bool(re.search(r"[\u0c80-\u0cff]",captions.get("kn-IN","")))} if source=="kn-IN" else {}),
             "model_selected_valid_transition":bool(selection.get("narrated_selected_line")),
             "bulbul_host_audio":bool(narration and 0 < narration["end"]-narration["start"] <= 20 and narration["end"]==speech.get("start")),
         }

@@ -14,28 +14,25 @@ from api import clean, convert, langs, obj, purge, queue, promote, stage as save
 
 logger = logging.getLogger(__name__)
 KEY = os.getenv("SARVAM_API_KEY")
-lines = [
-    [
-        "Welcome back to family radio. Here’s our first update.",
-        "Let’s hear from home.",
-        "Next up, another family voice.",
-    ],
-    [
-        "फैमिली रेडियो में आपका स्वागत है। सुनिए पहली खबर।",
-        "आइए, घर से आया संदेश सुनते हैं।",
-        "अब सुनिए अगला संदेश।",
-    ],
-    ["ಕುಟುಂಬ ರೇಡಿಯೋಗೆ ಸ್ವಾಗತ. ಮೊದಲ ಸುದ್ದಿ ಕೇಳೋಣ.", "ಮನೆಯಿಂದ ಬಂದ ಸಂದೇಶ ಕೇಳೋಣ.", "ಈಗ ಮುಂದಿನ ಸಂದೇಶ ಕೇಳಿ."],
-]
+from language_support import PROFILES, caption_targets
+
+# Keep the short prewritten host transitions in the exact shared language order.
+lines = [PROFILES[lang]["host"] for lang in langs]
+MAX_TRANSCRIPT_CHARS = 8000
+MAX_TRANSLATION_CHUNK = 1800
+# Up to 24 drops, normally 3–6 calls each; fail closed to original speech.
+MAX_AI_CALLS_PER_EPISODE = 144
 
 
 def call(e, path, **args):
+    if e.get("_sarvam_blocked"):
+        return {}
     for i in range(3):
         with transaction() as q:
             if not q(
-                "update episodes set calls=calls+1 where id=:e and revision=:r and attempts=:a and status='working' returning id",
+                "update episodes set calls=calls+1 where id=:e and revision=:r and attempts=:a and status='working' and calls<:limit returning id",
                 e=e["id"],
-                r=e["revision"], a=e["attempts"],
+                r=e["revision"], a=e["attempts"], limit=MAX_AI_CALLS_PER_EPISODE,
             ):
                 return {}
         try:
@@ -48,6 +45,11 @@ def call(e, path, **args):
             if res.is_success:
                 value = res.json()
                 return value if isinstance(value, dict) else {}
+            if res.status_code in (401,402,403):
+                # An expired/rejected key or empty prepaid balance cannot be
+                # recovered by repeatedly requesting another family clip.
+                e["_sarvam_blocked"]=True
+                return {}
             if res.status_code < 500 and res.status_code != 429:
                 return {}
         except (httpx.HTTPError, ValueError):
@@ -57,60 +59,83 @@ def call(e, path, **args):
     return {}
 
 
-def captions(e, d, pcm):
-    cap = json.loads(d["captions"])
-    if not KEY or not d["consent"] or cap:
+def captions(e, d, pcm, broadcast):
+    # The original speech stays playable regardless of AI consent or errors.
+    # Existing completed translations survive regenerations; only missing
+    # source/English/selected broadcast variants are ever requested again.
+    cached = json.loads(d["captions"])
+    cap = {lang: text for lang, text in cached.items() if lang in langs and isinstance(text,str) and text.strip()} if isinstance(cached,dict) else {}
+    if not KEY or not d["consent"]:
         return cap
-    pieces = []
-    for start in range(0, len(pcm), 48000 * 30):
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as f:
-            f.setparams((1, 2, 24000, 0, "NONE", "NONE"))
-            f.writeframes(pcm[start : start + 48000 * 30])
-        result = call(
-            e,
-            "speech-to-text",
-            data={"model": "saaras:v4", "mode": "codemix", "language_code": d["lang"]},
-            files={"file": ("clip.wav", buf.getvalue(), "audio/wav")},
-        )
-        transcript = result.get("transcript")
-        if not isinstance(transcript, str) or not transcript.strip() or len(transcript) > 8000:
-            return {}
-        pieces.append(transcript.strip())
     source = d["lang"]
-    cap[source] = " ".join(pieces)
-    for lang in langs:
-        if lang != source:
-            translations = []
-            remaining = cap[source]
-            while remaining:
-                n = min(1800, len(remaining))
-                if n < len(remaining):
-                    at = remaining.rfind(" ", 0, n)
-                    if at > 0:
-                        n = at
-                piece, remaining = remaining[:n].strip(), remaining[n:].lstrip()
-                if not piece:
-                    continue
-                result = call(
-                    e,"translate",
-                    json={"input": piece,"model": "sarvam-translate:v1","source_language_code": source,"target_language_code": lang},
-                )
-                translated = result.get("translated_text")
-                if not isinstance(translated, str) or not translated.strip() or len(translated)>8000:
-                    translations = []
-                    break
-                translations.append(translated.strip())
-            if translations:
-                cap[lang] = " ".join(translations)
+    targets = caption_targets(source,broadcast)
+    if source not in cap:
+        pieces = []
+        for start in range(0, len(pcm), 48000 * 30):
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as f:
+                f.setparams((1, 2, 24000, 0, "NONE", "NONE"))
+                f.writeframes(pcm[start : start + 48000 * 30])
+            result = call(e,"speech-to-text",
+                data={"model":"saaras:v4","mode":"codemix","language_code":source},
+                files={"file":("clip.wav",buf.getvalue(),"audio/wav")})
+            transcript = result.get("transcript")
+            if not isinstance(transcript,str) or not transcript.strip() or len(transcript)>MAX_TRANSCRIPT_CHARS:
+                return cap
+            pieces.append(transcript.strip())
+        text = " ".join(pieces)
+        if not text or len(text)>MAX_TRANSCRIPT_CHARS:
+            return cap
+        cap[source] = text
+        # Persist successful consented transcription across a lease/retry,
+        # without writing a stale worker's result after deletion/revision.
+        if not cache_captions(e,d,cap):
+            return cap
+    for lang in targets:
+        if lang in cap:
+            continue
+        translations = []
+        remaining = cap[source]
+        if len(remaining)>MAX_TRANSCRIPT_CHARS:
+            continue
+        while remaining:
+            n = min(MAX_TRANSLATION_CHUNK,len(remaining))
+            if n<len(remaining):
+                at = remaining.rfind(" ",0,n)
+                # Avoid pathological 1-character chunks near the split.
+                if at>=n//2:
+                    n=at
+            piece,remaining=remaining[:n].strip(),remaining[n:].lstrip()
+            if not piece:
+                continue
+            result=call(e,"translate",json={"input":piece,"model":"sarvam-translate:v1","source_language_code":source,"target_language_code":lang})
+            translated=result.get("translated_text")
+            if not isinstance(translated,str) or not translated.strip() or len(translated)>MAX_TRANSCRIPT_CHARS:
+                translations=[]
+                break
+            translations.append(translated.strip())
+        if translations:
+            text=" ".join(translations)
+            if len(text)<=MAX_TRANSCRIPT_CHARS:
+                cap[lang]=text
+                if not cache_captions(e,d,cap):
+                    return cap
     return cap
 
 
+def cache_captions(e,d,cap):
+    with transaction() as q:
+        return bool(q("""update drops set captions=:c where id=:d and consent=1
+            and episode=:e and exists(select 1 from episodes where id=:e and revision=:r and attempts=:a and status='working')
+            and exists(select 1 from members where station=drops.station and person=drops.author) returning id""",
+            c=json.dumps(cap,ensure_ascii=False),d=d["id"],e=e["id"],r=e["revision"],a=e["attempts"]))
+
+
 def host(e, d, cap, lang, index):
-    options = lines[langs.index(lang)]
+    options = PROFILES[lang]["host"]
     choice = 0 if not index else 2
     allowed_choices = (0, 1) if not index else (1, 2)
-    if d["consent"] and KEY and cap:
+    if d["consent"] and KEY and cap.get(d["lang"]):
         result = call(
             e,
             "v2/chat/completions",
@@ -179,7 +204,7 @@ def produce(e):
     spoken = 0
     for i, d in enumerate(ds):
         raw = obj(d["audio"])
-        cap = captions(e, d, raw)
+        cap = captions(e, d, raw, lang)
         line, voice = host(e, d, cap, lang, i) if spoken < 20 * 48000 else ("", b"")
         if spoken + len(voice) <= 20 * 48000 and voice:
             parts.append(

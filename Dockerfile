@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata &
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY api.py worker.py server_security.py ./
+COPY api.py worker.py server_security.py language_support.py languages.json ./
 COPY dist/ dist/
 COPY radio/assets/ radio/assets/
 COPY scripts/serve-render.py scripts/serve-render.py

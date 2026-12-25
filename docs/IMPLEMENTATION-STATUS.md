@@ -106,3 +106,25 @@ Prepared a single explicit Free Docker web service in Singapore (`render.yaml`),
 The runtime uses one Three.js 0.186 WebGL2 context and programmatic semantic HTML/vector controls. A continuous sculpted bronze case, recessed display, full front-facing circular machined rotor and concentric rotating 660-tooth knurled shoulder, orange index, disjoint recessed key seats, cassette body and independently turning hubs are live 3D geometry. The original FREQ. wordmark is editable vector contours from the supplied design reference. Only the three standalone fictional demo portraits are bitmap art; no reference hardware crops or old assets are used or published. The original non-musical mechanical dial foley is generated as short 58 ms filtered-noise buffers with a quiet gain cap, only during real user turns; no sound on load/idle, during mute, recording or family playback. Unsupported WebGL or audio policy degrades gracefully without changing the actual workflows. Reduced motion, CSS fallback, on-demand drawing and bounded pixel buffers remain supported.
 
 Verified **10/10** Playwright tests covering two-listener/private reply, playback, consent, recording permission/retry/discard, responsive navigation, physical gesture/keyboard tuning, 320px and 390px non-overlapping controls, real orange-index pixel movement from 0° to 90°, correct station selection on release, physical plunger travel, playback-driven reels, no raster hardware requests, idle frame stop, WebGL-disable fallback, original noise buffers, real Web Audio scheduling/gain/throttle, and suppression during mute/playback/recording. TypeScript and Exact checks passed, and the existing iPhone 17 Pro simulator rendered the final app with its known fictional demo. Physical-device speaker audibility/microphone capture and GPU performance remain unverified; browser audio was instrumented at the actual AudioBufferSourceNode, and browser microphone was simulated. At 390px the upper radio measured 40,514 triangles/66 draw calls with a 724×342 buffer, not a physical-phone benchmark. The previous **15/15** offline backend/Render tests remain the separate backend coverage. Public hosting is still pending; local preview and data remained intact.
+
+
+### Multilingual proof (25 Dec 2026)
+
+One `languages.json` profile table drives the web language selectors, server validation and localized prewritten transitions. Hindi, Kannada, Bengali, Gujarati, Marathi, Punjabi, Tamil, Telugu, Malayalam, Odia (`od-IN` for these REST APIs) and English are supported for selected input/host language. Each consented drop generates its original transcript plus the station's chosen broadcast language and English when different; cached successful variants are reused, no fan-out to all ten locales. The total episode budget is 144 actual provider attempts and quota/auth rejection suppresses further calls in that attempt. Unavailable player captions are visibly labeled instead of misrepresenting another language. No database schema migration is required.
+
+**Actual live test, exactly 40/40 approved requests, all HTTP 200, no retries or top-up:**
+
+| Broadcast language | Synthetic ASR input | Captions / selected 105B transition / localized host TTS / decoded episode | Host seconds |
+|---|---|---|---:|
+| Hindi | Hindi | Pass / Pass / Pass / Pass | 2.22 |
+| Kannada | Kannada | Pass / Pass / Pass / Pass | 1.96 |
+| Bengali | Bengali | Pass / Pass / Pass / Pass | 1.88 |
+| Gujarati | English | Pass / Pass / Pass / Pass | 3.75 |
+| Marathi | English | Pass / Pass / Pass / Pass | 3.58 |
+| Punjabi | English | Pass / Pass / Pass / Pass | 2.47 |
+| Tamil | Tamil | Pass / Pass / Pass / Pass | 2.73 |
+| Telugu | Telugu | Pass / Pass / Pass / Pass | 2.39 |
+| Malayalam | English | Pass / Pass / Pass / Pass | 4.27 |
+| Odia | English | Pass / Pass / Pass / Pass | 2.65 |
+
+Each row used the actual local FREQ API to upload a 2.81–3.34 second fictional synthesized clip, queue and process the episode with Saaras v4, Sarvam Translate v1, Sarvam 105B and Bulbul v3, and fetch and decode the completed MP3. Target script, source transcript, English caption, validated model choice, host audio interval and bounded caption set passed. This is genuine live ten-language **target** support; native-input ASR was live verified for five (Hindi, Kannada, Bengali, Tamil, Telugu); the other five native-input mappings are offline contract-tested, not live verified. No real user/family audio, hosted data, payment or top-up; all disposable media removed. Do not rerun this billable-credit matrix without explicit authorization.

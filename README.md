@@ -30,7 +30,7 @@ The tactile radio is an interactive component system: the rotor follows polar dr
 | Privacy | Protected audio access, explicit per-recording AI consent, recording removal and episode regeneration |
 | Interface | Procedural 3D radio controls, responsive layout, keyboard and reduced-motion support |
 
-English, Hindi and Kannada are supported in the caption and host-language options. The interface itself is in English.
+FREQ supports **10 Indian languages plus English** for recording input, translated captions and host narration: Hindi, Kannada, Bengali, Gujarati, Marathi, Punjabi, Tamil, Telugu, Malayalam and Odia. Choose the **Broadcast language** in station settings and the actual **Spoken language** when sharing an opted-in recording. The interface itself is in English. The caption picker shows which translations were genuinely generated; it never substitutes English as though another language were selected.
 
 ## Run locally
 
@@ -86,19 +86,27 @@ The API and browser tests exercise access controls, invitation revocation, uploa
 The worker optionally integrates Sarvam's speech-to-text, translation, chat and text-to-speech APIs:
 
 - **Saaras v4:** transcription of opted-in voice drops.
-- **Translate:** English, Hindi and Kannada caption variants.
+- **Sarvam Translate v1:** source + selected broadcast-language captions and an English option; only missing chosen translations are generated, not all ten for every clip.
 - **Sarvam 105B:** selects a predefined host transition, rather than inventing quotes or narrating arbitrary untrusted text.
 - **Bulbul v3:** optional spoken host transitions.
 
 Set `SARVAM_API_KEY` as a **server-side environment variable** only when you intend to test the integration. Private replies bypass AI; only explicitly opted-in shared recordings are processed. Without a key or after a provider failure, original speech remains playable and the app provides its local caption/transition fallback where available.
 
-A bounded live Sarvam smoke test passed on 25 Dec 2026 using a freshly synthesized fictional Kannada sentence: actual transcription, both English/Hindi translations, a valid selected transition, the Hindi host audio, and a decodable composed episode. Exactly five requests succeeded; no family recordings or hosted Supabase data were used. Automated regressions remain offline. For an explicitly approved repeat (consumes API quota), pass the key through the private server environment and run:
+A bounded live Sarvam smoke test passed on 25 Dec 2026 using a freshly synthesized fictional Kannada sentence: actual transcription, both English/Hindi translations, a valid selected transition, the Hindi host audio, and a decodable composed episode. Exactly five requests succeeded; no family recordings or hosted Supabase data were used. A separate bounded real ten-language run on 25 Dec 2026 succeeded in **40/40 actual provider requests** (no retries). Every Indian target language produced expected-script captions, a valid model-selected host transition, localized Bulbul narration and a decodable composed broadcast. Actual native-input Saaras was verified for Hindi, Kannada, Bengali, Tamil and Telugu. Gujarati, Marathi, Punjabi, Malayalam and Odia were verified using an English fictional recording with real localized target output; the native-input path for those five has controlled contract tests but no live native sample yet. These are functional synthetic integration checks, not native-speaker quality or physical-device benchmarks. No real family recordings or hosted data were involved. The worker caches completed consented caption variants, bounds each episode to 144 provider attempts and stops further calls for the attempt after an auth or prepaid-quota rejection.
+
+Automated regressions remain offline. For an explicitly approved repeat (consumes API quota), pass the key through the private server environment and run:
 
 ```sh
 FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-smoke.py
 ```
 
-If the credential is already in the ignored owner-only FREQ config, explicitly append `--stored-key` to the smoke command instead of exporting the secret. The smoke injects only the relevant key into the isolated process; it will not use the hosted database or existing demo data. A successful test requires actual transcription, both translations, an accepted bounded transition selection, a nonempty spoken Bulbul host segment and a decodable MP3; a local fallback is NOT counted as a successful live integration. The smoke has a five-call budget, with no automatic retries.
+If the credential is already in the ignored owner-only FREQ config, explicitly append `--stored-key` to the smoke command instead of exporting the secret. The smoke injects only the relevant key into the isolated process; it will not use the hosted database or existing demo data. A successful test requires actual transcription, both translations, an accepted bounded transition selection, a nonempty spoken Bulbul host segment and a decodable MP3; a local fallback is NOT counted as a successful live integration. The smoke has a five-call budget, with no automatic retries. To run the entire ten-language target matrix only after separate permission and confirmation that prepaid credit is available:
+
+```sh
+FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py --stored-key --prepaid-confirmed --max-calls 40
+```
+
+The matrix halts on provider rejection or invalid response, uses at most four requests per target and never purchases credits or uses a real user recording. See [official supported language codes](https://docs.sarvam.ai/api/getting-started/supported-languages) and [billing policy](https://docs.sarvam.ai/api/platform/billing).
 
 ## Architecture
 

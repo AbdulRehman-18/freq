@@ -118,7 +118,12 @@ async function api(
   }
   return path.startsWith("audio/") ? r.blob() : r.json();
 }
-const languages = { "en-IN": "English", "hi-IN": "हिन्दी", "kn-IN": "ಕನ್ನಡ" };
+// The same checked language profiles drive the server's STT/TTS/translation.
+import languageProfiles from "./languages.json";
+const languages:Record<string,string>=Object.fromEntries(Object.entries(languageProfiles).map(([code,p])=>[code,p.name===p.native?p.name:p.name+" · "+p.native]));
+const isLanguage=(code:string)=>Object.hasOwn(languages,code);
+const languageName=(code:string)=>isLanguage(code)?languages[code]:code;
+
 function clock(n: number) {
   return Math.floor(n / 60) + ":" + String(Math.floor(n % 60)).padStart(2, "0");
 }
@@ -215,21 +220,16 @@ function language(value = "en-IN") {
   n.value = value;
   return n;
 }
-let captionLanguage = "en-IN";
-const langTabs = el("div", "", "language-tabs");
-langTabs.setAttribute("role", "group");
-langTabs.setAttribute("aria-label", "Caption language");
-for (const [id, label] of Object.entries(languages)) {
-  const tab = action(label, () => {
-    captionLanguage = id;
-    for (const b of langTabs.querySelectorAll("button"))
-      b.setAttribute("aria-pressed", String(b === tab));
-    update();
-  });
-  tab.setAttribute("aria-pressed", String(id === captionLanguage));
-  langTabs.append(tab);
-}
+let preferredCaption=localStorage.getItem("freqCaptionLanguage")||"";
+if(!isLanguage(preferredCaption))preferredCaption="";
+let captionLanguage=preferredCaption||"en-IN";
+const langTabs=el("div","","language-tabs");
+const captionSelect=language(captionLanguage);captionSelect.setAttribute("aria-label","Caption language");
+const captionAvailability=el("small","","caption-availability");captionAvailability.setAttribute("aria-live","polite");
+captionSelect.addEventListener("change",()=>{captionLanguage=preferredCaption=captionSelect.value;localStorage.setItem("freqCaptionLanguage",preferredCaption);update();});
+langTabs.append(field("Caption language",captionSelect),captionAvailability);
 ui("transcript").prepend(langTabs);
+let captionOptionSignature="";
 let data: State,
   s: Station | undefined,
   ep: Episode | undefined,
@@ -575,12 +575,20 @@ function update() {
   seek.disabled = !ep || !loaded;
   seek.style.setProperty("--progress", (100 * t) / (duration() || 1) + "%");
   button("reply").disabled = !p?.author || p.author === data?.id;
-  const cap = p?.captions || {},
-    first = Object.entries(cap)[0];
-  ui("words").textContent =
-    (p?.host ? p.host + "  " : "") +
-    (cap[captionLanguage] ||
-      (first ? first.join(" · ") : "Captions unavailable"));
+  // Never display another language as though it were the selected one.
+  const cap=p?.captions||{},available=Object.keys(cap).filter(code=>isLanguage(code)&&!!cap[code]);
+  captionLanguage=preferredCaption||s?.lang||"en-IN";
+  if(!isLanguage(captionLanguage))captionLanguage="en-IN";
+  const signature=available.join(",")+"|"+captionLanguage;
+  if(signature!==captionOptionSignature){
+    captionOptionSignature=signature;
+    for(const option of captionSelect.options){const exists=available.includes(option.value);option.disabled=!exists&&option.value!==captionLanguage;option.textContent=languageName(option.value)+(exists?"":" · not available");}
+    captionSelect.value=captionLanguage;
+    captionAvailability.textContent=available.length?"Available in this segment: "+available.map(languageName).join(", "):"No captions for this segment.";
+  }
+  let text=cap[captionLanguage];
+  if(!text&&available.length){const alt=available[0];text=languageName(captionLanguage)+" captions were not generated. "+languageName(alt)+" caption: "+cap[alt];}
+  ui("words").textContent=(p?.host?p.host+"  ":"")+(text||"Captions unavailable");
 }
 // Preview mechanical movement while a hand is turning the knob, even when
 // only one station exists; the rotor settles to the real selected frequency.
@@ -900,7 +908,8 @@ function panel(title: string) {
       field("Station name", name),
       field("Daily broadcast", alarm),
       field("Time zone", zone),
-      field("Host language", lang),
+      field("Broadcast language", lang),
+      el("p", "Host narration and translated captions use this language. Original and English captions are also available when consented and processed.", "language-help"),
     );
     if (edit) {
       item("Members", () => panel("Members"), Users);
@@ -1175,7 +1184,7 @@ function recorder(p: Part | undefined, offset: number) {
         player.controls = true;
         player.src = preview = URL.createObjectURL(blob);
         const id = crypto.randomUUID(),
-          lang = language(),
+          lang = language(s?.lang||"en-IN"),
           consent = el("input");
         consent.type = "checkbox";
         const recorded = clock(Math.max(0, (performance.now() - startedAt) / 1000));
