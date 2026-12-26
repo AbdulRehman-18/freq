@@ -35,6 +35,8 @@ import css from "./radio.css" with { type: "text" };
 import { clamp, frequency as clampFrequency, dialRotation, wrapIndex, polar, turnDelta, detents } from "./radio-controls";
 import { hardware3D, physicalKey } from "./hardware3d";
 import { DialFoley } from "./dial-foley";
+import { installPressFeedback } from "./interaction-feedback";
+import { hostAvailability } from "./host-status";
 import { canonicalTimeZone, detectStationTimeZone, supportedTimeZones } from "./timezones";
 type Person = { name: string; id: string };
 type Part = Person & {
@@ -184,14 +186,19 @@ document.head.append(el("style", css));
 const favicon=document.querySelector<HTMLLinkElement>('link[rel="icon"]');
 if(favicon){favicon.href="/fonts/freq-app-icon.svg";favicon.type="image/svg+xml";}
 root.append(dialog);
+installPressFeedback(root);
 document.body.append(notice);
 dialog.setAttribute("aria-labelledby", "panel-title");
 dialog.append(article);
 notice.role = "status";
-let timer = 0;
-function message(text: string) {
-  (dialog.open ? article : document.body).append(notice);
-  notice.textContent = text;
+let timer = 0, noticeMotion:Animation|undefined;
+function message(text: string,kind:"info"|"success"|"error"="info") {
+  // A confirmation emitted during sheet closing must stay visible afterward.
+  (dialog.open&&dialog.dataset.closing!=="true" ? article : document.body).append(notice);
+  notice.setAttribute("role",kind==="error"?"alert":"status");
+  notice.dataset.feedbackKind=kind;notice.textContent = text;
+  noticeMotion?.cancel();
+  if(!reducedMotion())noticeMotion=notice.animate([{opacity:0,translate:"0 5px"},{opacity:1,translate:"0 0"}],{duration:180,easing:"cubic-bezier(.2,.78,.26,1)"});
   clearTimeout(timer);
   timer = window.setTimeout(() => notice.remove(), 4200);
 }
@@ -200,14 +207,25 @@ async function run(fn: Run) {
   try {
     await fn();
   } catch (e) {
-    message(e instanceof Error ? e.message : "Try again");
+    message(e instanceof Error ? e.message : "Try again","error");
   }
+}
+const pendingActions=new WeakSet<HTMLButtonElement>();
+function perform(b:HTMLButtonElement,fn:Run){
+  if(pendingActions.has(b)||b.disabled)return;
+  return run(async()=>{
+    const result=fn();
+    if(result&&typeof (result as PromiseLike<unknown>).then==="function"){
+      pendingActions.add(b);b.setAttribute("aria-busy","true");
+      try{await result;}finally{pendingActions.delete(b);b.removeAttribute("aria-busy");}
+    }
+  });
 }
 function action(label: string, fn: Run, node?: IconNode, cls = "") {
   const b = el("button", label, cls);
   b.type = "button";
   if (node) b.prepend(icon(node, 16));
-  b.onclick = () => run(fn);
+  b.onclick = () => {void perform(b,fn);};
   return b;
 }
 function field(label: string, input: HTMLElement) {
@@ -445,10 +463,10 @@ function rotary(node: HTMLButtonElement, change: (delta: number) => void, click:
     const next=angle(ev);
     if(next===undefined) { last=undefined; return; }
     if(last!==undefined){
-      const delta=turnDelta(last,next);motion?.turn(delta);if(ev.isTrusted)dialFoley.turn(delta);
+      const delta=turnDelta(last,next);motion?.turn(delta);
       const result=detents(remainder,delta,step);
       remainder=result.remainder;
-      if(result.steps){moved=true;change(result.steps);}
+      if(result.steps){moved=true;if(ev.isTrusted)dialFoley.step();change(result.steps);}
     }
     last=next;
   };
@@ -463,12 +481,19 @@ function rotary(node: HTMLButtonElement, change: (delta: number) => void, click:
     if(!moved || ev.detail===0) click();
     moved=false;
   };
+  const rotaryKeys=["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End"];
+  let keyboardTurning=false;
   node.onkeydown=ev=>{
-    if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End"].includes(ev.key)) return;
+    if(!rotaryKeys.includes(ev.key)) return;
     ev.preventDefault();
+    if(ev.isTrusted&&!keyboardTurning){keyboardTurning=true;dialFoley.begin();}
+    if(ev.isTrusted)dialFoley.step();
     change(ev.key==="Home" ? -10000 : ev.key==="End" ? 10000 :
       ["ArrowUp","ArrowRight"].includes(ev.key)?1:-1);
   };
+  const finishKeyboard=()=>{if(keyboardTurning){keyboardTurning=false;dialFoley.end();}};
+  node.addEventListener("keyup",ev=>{if(rotaryKeys.includes(ev.key))finishKeyboard();});
+  node.addEventListener("blur",finishKeyboard);
 }
 /** Original inline illustrations for the three fictional demo voices only. */
 function demoPortraitVector(variant:number) {
@@ -549,7 +574,7 @@ function setup() {
   physicalKey(ui("case"), button("play"), "play");
   audio.preload = "metadata";
   button("play").onclick = () =>
-    run(async () => {
+    perform(button("play"),async () => {
       if (!ep) return button("record").click();
       // iOS may wait for a user gesture before loading even metadata. If
       // the protected Blob is already attached, play from this exact gesture.
@@ -602,7 +627,7 @@ function setup() {
     end:()=>{radioDragAngle=undefined;paintRadioAngle(s?dialRotation(+s.freq):0);},
   });
   button("broadcast").onclick = () =>
-    run(async () => {
+    perform(button("broadcast"),async () => {
       const id = await api(base() + "/episodes", {});
       eid = "";
       await refresh();
@@ -786,7 +811,14 @@ function render(jump?: number) {
   ui("tape-name").textContent = ep ? s!.name : "Blank tape";
   ui("tapefoot").textContent = ep ? clock(duration()) : "—";
   ui("cassette-date").textContent = ep ? date(ep.day) : "No cassette loaded";
-  ui("cassette-length").textContent = ep ? clock(duration()) + " • " + ep.parts.length + (ep.parts.length===1?" segment":" segments") : "—";
+  const cassetteLength=ui("cassette-length");
+  cassetteLength.textContent=ep?clock(duration())+" • "+ep.parts.length+(ep.parts.length===1?" segment":" segments"):"—";
+  if(ep){
+    const status=hostAvailability(ep.parts,aiConfigured);
+    const badge=el("small",status.label,"host-status");
+    badge.dataset.hostIncluded=String(status.included);badge.title=status.detail;badge.setAttribute("aria-label",status.detail);
+    cassetteLength.append(badge);
+  }
   button("previous").disabled = button("next").disabled = !ep;
   button("record").disabled = !s;
   button("eject").disabled = !s;
@@ -938,7 +970,7 @@ function panel(title: string, back=false) {
       const token=inviteCode(invite.value);
       if(!token){message("Use a valid FREQ. invitation link or code.");return;}
       join.disabled=true;
-      try{const id=await api("invites/redeem",form("token",token));await refresh();select(id);message("Station joined");}
+      try{const id=await api("invites/redeem",form("token",token));await refresh();select(id);message("Station joined","success");}
       finally{join.disabled=false;}
     },UserPlus,"primary");
     append(join);
@@ -952,7 +984,7 @@ function panel(title: string, back=false) {
     append(profileBadge,group("Your account",field("Display name",name)));
     const save=action("Save profile",async()=>{
       if(!name.reportValidity())return;save.disabled=true;
-      try{await api("profile",form("name",name.value.trim()));await refresh();close();}finally{save.disabled=false;}
+      try{await api("profile",form("name",name.value.trim()));await refresh();close();message("Profile saved","success");}finally{save.disabled=false;}
     },Check,"primary");
     append(save);
     if (!auth)
@@ -1047,7 +1079,7 @@ function panel(title: string, back=false) {
       save.disabled=true;
       try{
         const id=await api(edit?base()+"/settings":"stations",{name:name.value.trim(),freq:+freq.value,zone:zone.value,alarm:alarm.value,lang:lang.value,...(!edit?{request_id:creationRequest}:{})});
-        await refresh();select(id);
+        await refresh();select(id);message(edit?"Station settings saved":"Station created","success");
       }catch(error){
         if(error instanceof ApiError&&error.status===422&&/time zone/i.test(error.message)){
           timeZone.note.textContent=error.message;zone.focus();return;
@@ -1136,9 +1168,9 @@ function panel(title: string, back=false) {
         await refresh();panel(title);
         const link=input(location.origin+"/#invite="+token);
         link.readOnly=true;link.onfocus=()=>link.select();
-        append(field("Private invite link",link));
+        append(field("Private invite link",link));message("Private link created","success");
         primary("Copy link",async()=>{
-          try{await navigator.clipboard.writeText(link.value);message("Link copied");}
+          try{await navigator.clipboard.writeText(link.value);message("Link copied","success");}
           catch{link.focus();link.select();message("Select and copy this invitation link.");}
         },Copy);
       }finally{create.disabled=false;}
@@ -1154,6 +1186,7 @@ function panel(title: string, back=false) {
   }
   if (title === "Cassettes") {
     say("Every broadcast from " + s.name + " becomes a cassette.");
+    if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
     if (!episodes().length) append(el("p", "Your first broadcast will appear here.", "empty-state"));
     const grid = el("div", "", "archive-grid");
     for (const e of episodes()) {
@@ -1185,7 +1218,7 @@ function panel(title: string, back=false) {
       row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording and related replies? Downloaded copies cannot be recalled.",title));
       if(d.consent===1)row(label+" · AI consent given","Withdraw AI consent",async()=>{
         if(!confirm("Withdraw AI consent? Future AI processing of this recording stops. Generated captions and host narration will be removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
-        await api("drops/"+d.id+"/withdraw-consent",{}, "POST");await refresh();panel(title);message("AI consent withdrawn");
+        await api("drops/"+d.id+"/withdraw-consent",{}, "POST");await refresh();panel(title);message("AI consent withdrawn","success");
       });
     }
   }
@@ -1387,6 +1420,7 @@ function recorder(p: Part | undefined, offset: number) {
                   p
                     ? "Private reply sent"
                     : "Recording queued for the next broadcast",
+                  "success",
                 );
               }
             } finally {
@@ -1649,7 +1683,7 @@ function showWelcome(note=""){
   content.insertBefore(storyArt(invited?2:0,true),copy);
   if(!invited){const about=action("How it works",()=>showIntro(),undefined,"intro-skip");top.replaceChildren(brandMark(),about);}
   const email=input(signInEmail,"email");email.name="email";email.autocomplete="email";email.placeholder="you@example.com";email.spellcheck=false;
-  const fields=sessionForm(content,[field("Email address",email)],"Send sign-in link",async()=>{
+  const fields=sessionForm(content,[field("Email address",email)],"Send sign-in code",async()=>{
     signInEmail=email.value.trim();
     if(!auth)throw new Error("Unavailable");
     const currentSeq=shellSeq;
@@ -1662,23 +1696,43 @@ function showWelcome(note=""){
   content.append(el("p","New here? Verify your email to get started.","session-link-line"));
 }
 function showEmailSent(){
-  const {content,copy,top}=shell("email-sent","Check your inbox.","Open the link in the browser where you want to listen. In the FREQ app, enter the email code instead, if provided.","One more step");
+  const {content,copy,top}=shell("email-sent","Check your inbox.","Copy the one-time code from your email and enter it here to sign in.","One more step");
   addShellBack(top,()=>showWelcome());
   const receipt=el("div","","editorial-notice receipt-art");
   const badge=el("span","","notice-icon");badge.append(icon(Check,24));
-  const info=el("div");info.append(el("strong","Sign-in link sent"),el("small",signInEmail));
+  const info=el("div");info.append(el("strong","Sign-in code sent"),el("small",signInEmail));
   receipt.append(badge,info);content.insertBefore(receipt,copy.nextSibling);
-  const token=input("","text");token.required=true;token.placeholder="Enter email code";token.inputMode="numeric";token.autocomplete="one-time-code";token.pattern="[0-9]{6,10}";token.maxLength=10;
-  content.append(el("p","If your email includes a verification code, you can enter it here instead."));
-  const verify=sessionForm(content,[field("Verification code (if provided)",token)],"Verify code",async()=>{
+  const token=input("","text");token.required=true;token.placeholder="Enter email code";token.inputMode="numeric";token.autocomplete="one-time-code";token.name="code";token.spellcheck=false;token.pattern="[0-9]{6,10}";token.maxLength=10;
+  const verify=sessionForm(content,[field("Verification code",token)],"Verify code",async()=>{
     if(!auth)throw new Error("Unavailable");
     const {data:result,error}=await auth.auth.verifyOtp({email:signInEmail,token:token.value.trim(),type:"email"});
     if(error)throw error;
     if(!result.session)throw new Error("No session");
     await enterAccount(result.session.user.id);
   });
+  // Clipboard access is an explicit gesture. Never store, display in a
+  // status message, or auto-submit the clipboard contents.
+  const group=shellActions(content);
+  if(typeof navigator.clipboard?.readText==="function"){
+    group.append(action("Paste code",async()=>{
+      const currentSeq=shellSeq;
+      try{
+        const copied=(await navigator.clipboard.readText()).trim();
+        if(currentSeq!==shellSeq||!token.isConnected)return;
+        if(!/^[0-9]{6,10}$/.test(copied)){
+          verify.err.textContent="Copy just the verification code from your email, then try again.";
+          token.focus();return;
+        }
+        token.value=copied;verify.err.textContent="";token.focus();
+      }catch{
+        if(currentSeq!==shellSeq||!token.isConnected)return;
+        verify.err.textContent="Paste is unavailable here. Press and hold the code field to paste, or enter the code.";
+        token.focus();
+      }
+    },undefined,"tertiary"));
+  }
   let sending=false;
-  const group=shellActions(content),resend=action("Resend link",async()=>{
+  const resend=action("Resend code",async()=>{
     if(sending||Date.now()<resendAfter||!auth)return;
     sending=true;resend.disabled=true;verify.err.textContent="";
     try{
@@ -1688,7 +1742,7 @@ function showEmailSent(){
     }catch(error){verify.err.textContent=authError(error);}
     finally{sending=false;refreshResend();}
   },undefined,"secondary");
-  function refreshResend(){const seconds=Math.max(0,Math.ceil((resendAfter-Date.now())/1000));resend.disabled=sending||seconds>0;resend.textContent=sending?"Sending…":seconds?"Resend in "+seconds+"s":"Resend link";}
+  function refreshResend(){const seconds=Math.max(0,Math.ceil((resendAfter-Date.now())/1000));resend.disabled=sending||seconds>0;resend.textContent=sending?"Sending…":seconds?"Resend in "+seconds+"s":"Resend code";}
   refreshResend();const interval=window.setInterval(refreshResend,1000);shellCleanup=()=>clearInterval(interval);
   group.append(resend,action("Use another email",()=>showWelcome(),undefined,"tertiary"));
 }

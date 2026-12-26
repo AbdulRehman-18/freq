@@ -215,7 +215,7 @@ To start a stopped local preview without sourcing any hosted credentials, first 
 
 For hosted testing, use a dedicated Supabase project:
 
-1. Enable email magic links and allow your HTTPS return origin.
+1. Enable email passwordless authentication, configure a custom SMTP sender and code-only Confirm sign up and Magic link templates using `{{ .Token }}`, and allow your exact HTTPS return origin. See the [native client guide](docs/NATIVE-CLIENTS.md).
 2. Create a **private**, non-versioned Storage bucket named `freq`, with a 24,000,000-byte object limit and the exact server audio/opaque-object MIME allowlist in `backend/server_security.py`. Do not add direct public, anon or authenticated object policies. The dedicated project must keep Storage RLS enabled. The owner's actual `freq` bucket was created and verified on 25 Dec 2026; FREQ validates these settings at hosted startup rather than silently accepting a broad policy.
 3. Configure the variables listed in `.env.example` in a private `.env` file for Compose, including the exact HTTPS `PUBLIC_ORIGIN`. Use a PostgreSQL connection URL with `postgresql+psycopg`, TLS, and a database role that can create and own the `freq` schema.
 4. Keep the service-role key, database URL and Sarvam credentials on the server. The browser receives only the public project URL and anon key.
@@ -240,7 +240,7 @@ The current implementation was exercised on Apple silicon macOS 26.5.2 using the
 - See [current implementation and evidence](docs/IMPLEMENTATION-STATUS.md) for the full test matrix, hosted security gates and platform limitations.
 - Two isolated browser identities exercised station invitations, playback, simulated recording, broadcast generation, private replies, deletion and cassette browsing.
 - Permission denial/retry, consent default-off, station frequency and reduced motion were tested through the actual browser UI.
-- **Not yet verified:** physical microphones, native-host recording permission/capture, Android Chrome on a physical device, real-device frame rate and interruptions, signed native distribution, actual hosted magic-link email delivery and public HTTPS setup, full real-world Sarvam workloads, Docker runtime and HTTPS deployment.
+- **Not yet verified:** physical microphones, native-host recording permission/capture, Android Chrome on a physical device, real-device frame rate and interruptions, signed native distribution, physical-device OTP autofill/paste and end-to-end native sign-in, full real-world Sarvam workloads, Docker runtime and HTTPS deployment.
 - No synchronized live listening, pure native Exact functional parity, PWA or public deployment is claimed. The modeled client uses WebGL2; actual GPU performance and physical-phone behavior remain unverified.
 
 FREQ is a work-in-progress local web app. No hackathon submission or public launch is implied.

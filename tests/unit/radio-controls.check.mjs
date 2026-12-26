@@ -31,4 +31,14 @@ test("time zone detection is explicit, canonical and safe for missing/invalid de
   expect(canonicalTimeZone("constructor")).toBeUndefined();
   expect(supportedTimeZones.includes("Asia/Kolkata")).toBe(true);
 });
+
+import {hostAvailability} from "../../frontend/host-status.ts";
+test("host availability uses actual voiced manifest only, not consent inference",()=>{
+ const original={id:"drop",author:"member",name:"Mum",start:0,end:2};
+ const voiced={id:"host-drop",author:"",name:"FREQ.",start:0,end:1.5};
+ expect(hostAvailability([original],false).label).toBe("No host · AI off");
+ expect(hostAvailability([original],true).label).toBe("No host · originals");
+ expect(hostAvailability([{...voiced,end:0},original],true).included).toBe(false);
+ expect(hostAvailability([voiced,{...original,start:1.5,end:3}],false).included).toBe(true);
+});
 console.log(total+" control checks passed");

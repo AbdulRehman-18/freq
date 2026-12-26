@@ -172,6 +172,10 @@ def test_mixed_consent_daily_show(monkeypatch):
     assert parts[2]["captions"] == {}
     assert "host" not in parts[1] and "host" not in parts[2]
     assert parts[1]["end"] == parts[2]["start"]
+    assert parts[0]["name"]=="FREQ." and parts[0]["author"]==""
+    assert parts[0]["start"]==0 and 0<parts[0]["end"]<=20
+    assert parts[0]["end"]==parts[1]["start"] and all(p["end"]>p["start"] for p in parts)
+    assert host.get("/audio/"+e).headers["content-type"]=="audio/mpeg"
     assert sent == [
         "speech-to-text",
         "translate",
@@ -645,5 +649,7 @@ def test_renewable_lease_and_unspoken_failed_ai_host(monkeypatch):
     worker.produce(e)
     parts=api.json.loads(c.get("/episodes/"+eid).json()["manifest"])
     assert len(parts)==1 and parts[0]["id"]==d and "host" not in parts[0]
+    assert parts[0]["start"]==0 and parts[0]["end"]>0
+    assert c.get("/audio/"+eid).headers["content-type"]=="audio/mpeg"
     assert parts[0]["captions"]["en-IN"]=="Fictional actual caption"
     assert "text-to-speech" in calls and not worker.renew_lease(e)

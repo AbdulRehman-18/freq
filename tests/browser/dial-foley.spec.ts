@@ -1,14 +1,16 @@
 import {test,expect} from '@playwright/test';
-import {detentSamples} from '../../frontend/dial-foley';
+import {detentSamples,DETENT_SECONDS,DETENT_MIN_INTERVAL_MS} from '../../frontend/dial-foley';
 const origin=process.env.TEST_ORIGIN||'http://127.0.0.1:4187';
 test.use({launchOptions:{args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']}});
 
 test('original foley buffers are bounded short non-looping noise, with distinct variations',()=>{
   for(const sampleRate of [44100,48000]){
     const a=detentSamples(sampleRate,0x6251aa1),b=detentSamples(sampleRate,0x4127de3);
-    expect(a.length/sampleRate).toBeCloseTo(.058,3);expect(a.every(Number.isFinite)).toBe(true);
-    const peak=Math.max(...a.map(Math.abs));expect(peak).toBeLessThan(.80);expect(peak).toBeGreaterThan(.65);
+    expect(a.length/sampleRate).toBeCloseTo(DETENT_SECONDS,3);expect(a.every(Number.isFinite)).toBe(true);
+    const peak=Math.max(...a.map(Math.abs));expect(peak).toBeLessThan(.71);expect(peak).toBeGreaterThan(.65);
     expect(a).not.toEqual(b);expect(Math.abs(a[0])).toBeLessThan(.02);expect(Math.abs(a[a.length-1])).toBeLessThan(.02);
+    const energy=a.reduce((sum,x)=>sum+x*x,0),attack=a.slice(0,Math.ceil(sampleRate*.008)).reduce((sum,x)=>sum+x*x,0);
+    expect(attack/energy).toBeGreaterThan(.95);
   }
 });
 
@@ -20,10 +22,10 @@ test('trusted dial turns schedule quiet short real Web Audio only while moving',
     const origGain=AudioContext.prototype.createGain,origStart=AudioBufferSourceNode.prototype.start,origStop=AudioBufferSourceNode.prototype.stop;
     AudioContext.prototype.createGain=function(){const g=origGain.call(this);recentGain=g;return g;};
     AudioBufferSourceNode.prototype.start=function(...args:Parameters<AudioBufferSourceNode['start']>){
-      if(this.buffer&&this.buffer.duration>.05&&this.buffer.duration<.07){let peak=0;for(const x of this.buffer.getChannelData(0))peak=Math.max(peak,Math.abs(x));log.starts.push({time:performance.now(),duration:this.buffer.duration,peak,loop:this.loop,gain:recentGain?.gain.value??-1});}
+      if(this.buffer&&this.buffer.duration>.018&&this.buffer.duration<.022){let peak=0;for(const x of this.buffer.getChannelData(0))peak=Math.max(peak,Math.abs(x));log.starts.push({time:performance.now(),duration:this.buffer.duration,peak,loop:this.loop,gain:recentGain?.gain.value??-1});}
       return origStart.apply(this,args);
     };
-    AudioBufferSourceNode.prototype.stop=function(...args:Parameters<AudioBufferSourceNode['stop']>){if(this.buffer&&this.buffer.duration>.05&&this.buffer.duration<.07)log.stops++;return origStop.apply(this,args);};
+    AudioBufferSourceNode.prototype.stop=function(...args:Parameters<AudioBufferSourceNode['stop']>){if(this.buffer&&this.buffer.duration>.018&&this.buffer.duration<.022)log.stops++;return origStop.apply(this,args);};
   });
   const log=()=>page.evaluate(()=> (window as typeof window & {__dialFoleyLog:{starts:{time:number;duration:number;peak:number;loop:boolean;gain:number}[];stops:number}}).__dialFoleyLog);
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
@@ -40,10 +42,12 @@ test('trusted dial turns schedule quiet short real Web Audio only while moving',
   // native AudioBufferSourceNode starts, not a fake sound callback.
   for(let i=1;i<=5;i++){const a=i*Math.PI/10;await page.mouse.move(cx+r*Math.sin(a),cy-r*Math.cos(a));await page.waitForTimeout(88);}
   await expect.poll(async()=> (await log()).starts.length).toBeGreaterThanOrEqual(2);
-  const started=await log();expect(started.starts.length).toBeLessThanOrEqual(6);
-  for(const s of started.starts){expect(s.duration).toBeCloseTo(.058,3);expect(s.peak).toBeLessThan(.80);expect(s.loop).toBe(false);expect(s.gain).toBeGreaterThan(0);expect(s.gain).toBeLessThanOrEqual(.106);}
-  for(let i=1;i<started.starts.length;i++)expect(started.starts[i].time-started.starts[i-1].time).toBeGreaterThanOrEqual(72);
+  const started=await log();expect(started.starts.length).toBeLessThanOrEqual(2);
+  for(const s of started.starts){expect(s.duration).toBeCloseTo(DETENT_SECONDS,3);expect(s.peak).toBeLessThan(.71);expect(s.loop).toBe(false);expect(s.gain).toBeGreaterThan(0);expect(s.gain).toBeLessThanOrEqual(.121);}
+  for(let i=1;i<started.starts.length;i++)expect(started.starts[i].time-started.starts[i-1].time).toBeGreaterThanOrEqual(DETENT_MIN_INTERVAL_MS-5);
   await page.mouse.up();const quiet=(await log()).starts.length;await page.waitForTimeout(420);expect((await log()).starts).toHaveLength(quiet);
+  await dial.focus();await page.keyboard.down("ArrowRight");await page.waitForTimeout(120);await page.keyboard.up("ArrowRight");
+  await expect.poll(async()=> (await log()).starts.length).toBe(quiet+1);
   // Fast turning is capped, and pointer cancellation doesn't queue a late sound.
   await page.mouse.move(cx,cy-r);await page.mouse.down();for(let i=1;i<=24;i++){const a=i*Math.PI/48;await page.mouse.move(cx+r*Math.sin(a),cy-r*Math.cos(a));}
   const priorCancel=(await log()).starts.length;await dial.dispatchEvent('pointercancel',{pointerId:1});await page.mouse.up();await page.waitForTimeout(240);expect((await log()).starts).toHaveLength(priorCancel);

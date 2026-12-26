@@ -20,7 +20,7 @@ body button,.root button{
   transition:filter 120ms ease,transform 120ms ease,background-color 180ms var(--ease),color 180ms var(--ease)
 }
 @media(hover:hover){button:not(:disabled):hover{filter:brightness(1.12)}}
-button:not(:disabled):active{transform:scale(.97)}
+button:not(:disabled):active{filter:brightness(.90)}
 button:disabled{opacity:.45;cursor:default}
 button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--orange);outline-offset:3px}
 svg{flex:none}
@@ -937,4 +937,31 @@ dialog[data-dragging="true"]::backdrop{transition:none}
  .root article .settings-group>label input,.root article .settings-group>label select{font-size:14px;padding:8px}
  .root article .station-choice{grid-template-columns:minmax(65px,.8fr) minmax(0,1.5fr) auto;gap:7px!important}
  .station-choice .station-number strong{font-size:22px}
+}
+
+/* Tactile feedback layer: no rest-state layout, palette or artwork changes.
+   Use the individual scale property so existing positioning stays intact. */
+.root button{
+  transition:scale 160ms var(--ease),filter 145ms var(--ease),background-color 165ms var(--ease),color 165ms var(--ease),border-color 165ms var(--ease),opacity 160ms var(--ease);
+}
+.root button:not(:disabled)[data-press-feedback="down"]{
+  scale:.965;filter:brightness(.84);transition-duration:85ms,85ms,110ms,110ms,110ms,110ms;
+}
+.root .primary:not(:disabled)[data-press-feedback="down"],.root .story-cta:not(:disabled)[data-press-feedback="down"],
+.root .door:not(:disabled)[data-press-feedback="down"],.root .archive-tile:not(:disabled)[data-press-feedback="down"]{scale:.983}
+.root .dial[data-press-feedback="down"],.root .settings-knob[data-press-feedback="down"]{scale:1;filter:brightness(1)}
+/* The radio's actual plunger moves in the WebGL model. Keep its hit rectangle
+   fixed and let the label respond to the same down/up state. */
+.root .case[data-hardware-renderer="webgl"] .keys button[data-press-feedback="down"],.root .recorder-face[data-hardware-renderer="webgl"] .mechanical-key[data-press-feedback="down"]{scale:1;filter:brightness(.80)}
+.root button[aria-busy="true"]{cursor:progress;opacity:.72;outline:1px solid #ff870a90;outline-offset:-2px}
+.root .nav button:not(:disabled)[data-press-feedback="down"]{scale:.91;filter:brightness(1.25)}
+.root .nav button[aria-current="page"] svg{animation-duration:220ms}
+.root .host-status{display:block;white-space:nowrap;text-align:center;font:500 9px/1.25 Inter,sans-serif;color:#a6a39e}
+.root .host-status[data-host-included="true"]{color:#e5c39a}
+.root .host-explanation{border-left:2px solid #ae7137;padding-left:10px!important;color:var(--muted);font-size:12px}
+.toast[data-feedback-kind="success"]{border-color:#91704e}
+.toast[data-feedback-kind="error"]{border-color:#a5685b}
+@media(prefers-reduced-motion:reduce){
+  .root button:not(:disabled)[data-press-feedback="down"]{scale:1!important;transition:none!important}
+  .root .nav button[aria-current="page"] svg{animation:none!important}
 }

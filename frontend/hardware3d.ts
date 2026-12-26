@@ -30,6 +30,9 @@ type Entry = {
   time: () => number;
   recording: boolean;
   pressed: string;
+  recordDepth:number;
+  playDepth:number;
+  keyDepth:number;
   dirty: boolean;
   visible: boolean;
   lastFrame: number;
@@ -500,12 +503,16 @@ class Hardware {
       for (const e of this.entries.values()) e.dirty = true;
       this.request();
     });
+    const releaseAll=()=>{
+      for(const e of this.entries.values()){e.pressed="";e.dirty=true;}
+      this.request();
+    };
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) {
-        for (const e of this.entries.values()) e.dirty = true;
-        this.request();
-      }
+      if(document.hidden)releaseAll();
+      else {for (const e of this.entries.values()) e.dirty = true;this.request();}
     });
+    window.addEventListener("blur",releaseAll);
+    window.addEventListener("freq-host-hidden",releaseAll);
   }
   private start() {
     if (this.renderer || this.failed) return;
@@ -577,6 +584,7 @@ class Hardware {
       time: () => 0,
       recording: false,
       pressed: "",
+      recordDepth:0,playDepth:0,keyDepth:0,
       dirty: true,
       visible: false,
       lastFrame: 0,
@@ -655,7 +663,11 @@ class Hardware {
       const spinning =
         e.playing && !this.reduce.matches && e.kind === "cassette";
       const moving = Math.abs(e.angle - e.currentAngle) > 0.001;
-      if (!e.dirty && !spinning && !moving) continue;
+      const recordTarget=e.pressed==="record"?1:0,
+            playTarget=e.pressed==="play"||e.playing?1:0,
+            keyTarget=e.pressed==="key"?1:0;
+      const keyMoving=Math.abs(e.recordDepth-recordTarget)+Math.abs(e.playDepth-playTarget)+Math.abs(e.keyDepth-keyTarget)>.002;
+      if (!e.dirty && !spinning && !moving && !keyMoving) continue;
       const dimension = e.kind === "recorder" ? `${w}:${h}` : e.kind;
       try {
         if (!e.model || e.dimension !== dimension) {
@@ -676,22 +688,23 @@ class Hardware {
           m.reels[0].rotation.z = this.reduce.matches ? 0 : -t * 1.85;
           m.reels[1].rotation.z = this.reduce.matches ? 0 : -t * 2.15;
         }
-        // The front view stays orthographic so HTML controls align exactly.
-        // A small real inset makes the recessed plunger visible from head-on.
-        if (m.record) {
-          const pressed = e.pressed === "record";
-          m.record.position.z = .28 - (pressed ? .075 : 0);
-          m.record.scale.set(1, 1, 1);
+        // Real plunger travel: the hit geometry remains fixed. Ease out on
+        // release, snap at rest, and stop drawing when the mechanism settles.
+        const settle=(value:number,target:number)=>this.reduce.matches||Math.abs(value-target)<.004?target:value+(target-value)*Math.min(1,dt*(target>value?32:19));
+        e.recordDepth=settle(e.recordDepth,recordTarget);
+        e.playDepth=settle(e.playDepth,playTarget);
+        e.keyDepth=settle(e.keyDepth,keyTarget);
+        if(m.record){
+          m.record.position.z=.28-.10*e.recordDepth;
+          m.record.scale.set(1-.018*e.recordDepth,1-.028*e.recordDepth,1);
         }
-        if (m.play) {
-          const pressed = e.pressed === "play" || e.playing;
-          m.play.position.z = .28 - (pressed ? .075 : 0);
-          m.play.scale.set(1, 1, 1);
+        if(m.play){
+          m.play.position.z=.28-.10*e.playDepth;
+          m.play.scale.set(1-.018*e.playDepth,1-.028*e.playDepth,1);
         }
-        if (m.key) {
-          const pressed = e.pressed === "key";
-          m.key.position.z = .28 - (pressed ? .075 : 0);
-          m.key.scale.set(pressed ? .973 : 1, pressed ? .94 : 1, 1);
+        if(m.key){
+          m.key.position.z=.28-.10*e.keyDepth;
+          m.key.scale.set(1-.025*e.keyDepth,1-.045*e.keyDepth,1);
         }
         if (m.led) m.led.color.setHex(e.recording ? 0xffb42a : 0xff7900);
         const ratio = Math.min(
@@ -726,7 +739,8 @@ class Hardware {
         e.canvas.dataset.playDepth = String((m.play?.position.z ?? .28).toFixed(3));
         e.canvas.dataset.led = String(e.recording);
         e.dirty = false;
-        if (spinning || Math.abs(e.angle - e.currentAngle) > 0.002)
+        if (spinning || Math.abs(e.angle - e.currentAngle) > 0.002 ||
+            Math.abs(e.recordDepth-recordTarget)+Math.abs(e.playDepth-playTarget)+Math.abs(e.keyDepth-keyTarget)>.002)
           again = true;
       } catch {
         this.fallback();
@@ -742,13 +756,21 @@ export function physicalKey(
   button: HTMLElement,
   name: string,
 ) {
-  const down = () => hardware3D.press(host, name),
-    up = () => hardware3D.release(host, name);
-  button.addEventListener("pointerdown", down);
-  for (const event of ["pointerup", "pointercancel", "pointerleave", "blur"])
-    button.addEventListener(event, up);
-  button.addEventListener("keydown", (e) => {
-    if (e.key === " " || e.key === "Enter") down();
-  });
-  button.addEventListener("keyup", up);
+  let downAt=0,releaseTimer=0,held=false;
+  const down=()=>{
+    if((button as HTMLButtonElement).disabled)return;
+    window.clearTimeout(releaseTimer);held=true;downAt=performance.now();hardware3D.press(host,name);
+  };
+  const up=(immediate=false)=>{
+    if(!held&&!immediate)return;
+    held=false;window.clearTimeout(releaseTimer);
+    const pause=immediate?0:Math.max(0,95-(performance.now()-downAt));
+    if(pause)releaseTimer=window.setTimeout(()=>hardware3D.release(host,name),pause);
+    else hardware3D.release(host,name);
+  };
+  button.addEventListener("pointerdown",e=>{if(e.button===0)down();});
+  button.addEventListener("pointerup",()=>up());
+  for(const event of ["pointercancel","pointerleave","blur"])button.addEventListener(event,()=>up(true));
+  button.addEventListener("keydown",e=>{if(!e.repeat&&(e.key===" "||e.key==="Enter"))down();});
+  button.addEventListener("keyup",e=>{if(e.key===" "||e.key==="Enter")up();});
 }

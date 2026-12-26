@@ -60,6 +60,13 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await page.addInitScript(()=>{
     const original=Intl.DateTimeFormat.prototype.resolvedOptions;
     Intl.DateTimeFormat.prototype.resolvedOptions=function(){return {...original.call(this),timeZone:'Etc/Unknown'};};
+    // Isolated clipboard stub: never inspect or alter the owner's OS clipboard.
+    let tries=0;
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>{
+      const attempt=++tries;
+      if(attempt===1)throw new DOMException('Fixture denied','NotAllowedError');
+      return attempt===2?'not a code':'123456';
+    }}});
   });
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
@@ -72,7 +79,11 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
       otpCalls++;
       return otpCalls===1?route.fulfill({status:429,json:{code:'over_email_send_rate_limit',msg:'Fixture rate limit'}}):route.fulfill({status:200,json:{}});
     }
-    if(url.pathname==='/auth/v1/verify'){verifyCalls++;return route.fulfill({status:200,json:auth});}
+    if(url.pathname==='/auth/v1/verify'){
+      verifyCalls++;
+      expect(request.postDataJSON()).toMatchObject({email:'listener@example.invalid',token:'123456',type:'email'});
+      return route.fulfill({status:200,json:auth});
+    }
     if(url.pathname==='/auth/v1/logout'){logoutCalls++;return route.fulfill({status:204,body:''});}
     if(url.pathname==='/auth/v1/token')return route.fulfill({status:200,json:auth});
     if(url.pathname==='/state'){
@@ -119,13 +130,25 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await page.setViewportSize({width:390,height:844});
   await expect(ui(page,'main')).toBeHidden();
   await page.getByLabel('Email address').fill('listener@example.invalid');
-  await btn(page,'Send sign-in link').click();
+  await btn(page,'Send sign-in code').click();
   await expect(page.getByRole('alert')).toContainText('Too many attempts');
-  await btn(page,'Send sign-in link').click();
+  await btn(page,'Send sign-in code').click();
   await expect(page.getByRole('heading',{name:'Check your inbox.'})).toBeVisible();
   await capture(page,'06-email-sent-390');await captureSizes(page,'B03-email-sent');
   await expect(page.getByRole('button',{name:/Resend in/})).toBeDisabled();
-  await page.getByLabel('Verification code (if provided)').fill('123456');
+  await expect(page.getByText('Sign-in code sent',{exact:true})).toBeVisible();
+  const otpField=page.getByLabel('Verification code');
+  await expect(otpField).toHaveAttribute('autocomplete','one-time-code');
+  await expect(otpField).toHaveAttribute('inputmode','numeric');
+  await btn(page,'Paste code').click();
+  await expect(page.getByRole('alert')).toContainText('Paste is unavailable');
+  await expect(otpField).toHaveValue('');
+  await btn(page,'Paste code').click();
+  await expect(page.getByRole('alert')).toContainText('Copy just the verification code');
+  await expect(otpField).toHaveValue('');
+  await btn(page,'Paste code').click();
+  await expect(otpField).toHaveValue('123456');
+  expect(verifyCalls).toBe(0);expect(otpCalls).toBe(2);
   await btn(page,'Verify code').click();
   await expect(page.getByRole('heading',{name:'Make it your family’s.'})).toBeVisible({timeout:15000});
   await capture(page,'07-first-station-390');await captureSizes(page,'B04-first-station');
@@ -240,6 +263,7 @@ test('offline boot retry and local authorized playback position restore',async({
 test('new hosted invitation remains prefilled and only redeems after listener approves join',async({page})=>{
   test.setTimeout(40000);
   const auth=newSession(),code='FixtureInvitationCode_123456';
+  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined}));
   let name='Listener',redeemed=0;
   let stations:unknown[]=[];
   await page.route('**/*',async route=>{
@@ -263,8 +287,9 @@ test('new hosted invitation remains prefilled and only redeems after listener ap
   await page.goto(origin+'/#invite='+code);
   await expect(page.getByRole('heading',{name:'Your family is waiting.'})).toBeVisible({timeout:15000});
   await page.getByLabel('Email address').fill('listener@example.invalid');
-  await btn(page,'Send sign-in link').click();
-  await page.getByLabel('Verification code (if provided)').fill('123456');
+  await btn(page,'Send sign-in code').click();
+  await expect(btn(page,'Paste code')).toHaveCount(0);
+  await page.getByLabel('Verification code').fill('123456');
   await btn(page,'Verify code').click();
   await expect(page.getByRole('heading',{name:'Join the family.'})).toBeVisible({timeout:10000});
   await expect(page.getByLabel('Invitation',{exact:true})).toHaveValue(code);

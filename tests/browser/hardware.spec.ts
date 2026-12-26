@@ -23,7 +23,7 @@ test("real modeled hardware responds to tuning, recording, playback and stops id
   await page.locator('[data-ui=play]').click();await expect(page.locator('[data-ui=play]')).toHaveAttribute("aria-pressed","false");
   const record=page.locator('[data-ui=record]');const bounds=await record.boundingBox();if(!bounds)throw Error("Missing Record target");
   await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);const beforePress=await canvas.evaluate((c:HTMLCanvasElement)=>c.toDataURL());
-  await expect(canvas).toHaveAttribute("data-key-depth","0.280");await page.mouse.down();await expect(canvas).toHaveAttribute("data-key-depth","0.205");
+  await expect(canvas).toHaveAttribute("data-key-depth","0.280");await page.mouse.down();await expect(canvas).toHaveAttribute("data-key-depth","0.180");
   await expect.poll(async()=> (await canvas.evaluate((c:HTMLCanvasElement)=>c.toDataURL()))!==beforePress).toBe(true);await page.mouse.up();
   await expect(page.locator('.recorder-face')).toHaveAttribute("data-hardware-renderer","webgl");
   await page.getByRole("button",{name:"Start recording",exact:true}).click();await expect(page.locator('[data-ui=root]')).toHaveAttribute("data-recording","true");
