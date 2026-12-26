@@ -360,7 +360,8 @@ test('approved black radio layout has full physical cassette, separate transport
   await ui(page,'previous').click();await expect(ui(page,'speaker')).toHaveText('Mum');
   await ui(page,'level').fill('40');await expect(ui(page,'level')).toHaveValue('40');
   await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('0');
-  await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('75');
+  // Unmuting now restores the listener's last nonzero volume.
+  await ui(page,'mute').click();await expect(ui(page,'level')).toHaveValue('40');
   await capture(page,'C01-approved-radio-390');
   await page.setViewportSize({width:320,height:720});
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBe(0);

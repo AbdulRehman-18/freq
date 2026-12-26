@@ -760,3 +760,51 @@ def test_retry_exact_failed_cassette_after_cutoff():
         job=q("select day,status,attempts,calls,revision,lease from episodes where id=:e",e=eid)[0]
         assert job=={"day":yesterday,"status":"working","attempts":1,"calls":8,"revision":5,"lease":123.0}
         q("update episodes set status='failed',attempts=3,lease=0 where id=:e",e=eid)
+
+def test_next_broadcast_uses_same_station_timezone_and_skips_occupied_day():
+    from datetime import datetime,timezone
+    utc=timezone.utc
+    row={"zone":"Asia/Kolkata","alarm":"20:00"}
+    before=datetime(2027,1,1,14,29,tzinfo=utc)
+    slot=api.next_broadcast_slot(row,set(),before)
+    assert slot=={"at":datetime(2027,1,1,14,30,tzinfo=utc).timestamp(),"day":"2027-01-01","local_time":"20:00"}
+    occupied=api.next_broadcast_slot(row,{"2027-01-01"},before)
+    assert occupied["day"]=="2027-01-02" and occupied["at"]-slot["at"]==86400
+    exact=api.next_broadcast_slot(row,set(),datetime(2027,1,1,14,30,tzinfo=utc))
+    assert exact==occupied
+    # A nonexistent spring alarm follows the same policy as due_broadcast.
+    spring={"zone":"America/New_York","alarm":"02:30"}
+    spring_slot=api.next_broadcast_slot(spring,set(),datetime(2027,3,14,7,20,tzinfo=utc))
+    assert spring_slot["at"]==datetime(2027,3,14,7,30,tzinfo=utc).timestamp()
+    assert spring_slot["local_time"]=="03:30"
+    fall={"zone":"America/New_York","alarm":"01:30"}
+    fold=api.next_broadcast_slot(fall,set(),datetime(2027,11,7,5,0,tzinfo=utc))
+    assert fold["at"]==datetime(2027,11,7,5,30,tzinfo=utc).timestamp()
+
+
+def test_schedule_and_invite_status_are_membership_scoped_and_truthful():
+    owner,guest,outsider=account(),account(),account()
+    sid=station(owner);base=f"/stations/{sid}"
+    token=owner.post(base+"/invites").json()
+    selected=lambda c:next(s for s in c.get("/state").json()["stations"] if s["id"]==sid)
+    before=owner.get("/state").json()
+    own=selected(owner)
+    assert own["next_broadcast"]["at"]>before["server_now"]
+    assert own["links"][0]["remaining"]==5
+    assert 86390<=own["links"][0]["expires"]-before["server_now"]<=86400
+    assert token not in str(own["links"])  # only hashed revoke ID, no raw credential
+    assert not any(m["has_pending"] for m in own["members"])
+    assert guest.post("/invites/redeem",data={"token":token}).json()==sid
+    assert selected(owner)["links"][0]["remaining"]==4
+    assert "links" not in selected(guest)
+    assert not any(s["id"]==sid for s in outsider.get("/state").json()["stations"])
+    assert send(guest,base+"/drops",ai=False).status_code==200
+    ours=selected(owner);guest_id=guest.get("/state").json()["id"]
+    member=next(m for m in ours["members"] if m["id"]==guest_id)
+    assert member["has_pending"] is True and set(member)=={"id","name","has_pending"}
+    assert not ours["drops"] and ours["pending"]==1
+    eid=owner.post(base+"/episodes").json()
+    assert eid and not any(m["has_pending"] for m in selected(owner)["members"])
+    # Existing manual broadcast reserves this day's daily slot, even if
+    # before the configured cutoff, so next display cannot promise another.
+    assert selected(owner)["next_broadcast"]["day"]>selected(owner)["episodes"][0]["day"]

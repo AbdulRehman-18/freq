@@ -426,6 +426,7 @@ User = Depends(user)
 
 @app.get("/state")
 def state(u=User):
+    as_of=time.time()
     with transaction(write=False) as q:
         stations = q(
             "select s.* from stations s join members m on m.station=s.id where m.person=:u order by cast(freq as double precision),s.id",
@@ -434,9 +435,15 @@ def state(u=User):
         for s in stations:
             sid = s["id"]
             s["members"] = q(
-                "select id,name from members join profiles on id=person where station=:s",
+                """select p.id,p.name,exists(
+                    select 1 from drops d where d.station=m.station and d.author=m.person and d.episode is null
+                ) as has_pending from members m join profiles p on p.id=m.person where m.station=:s""",
                 s=sid,
             )
+            # A shared-but-unassigned voice drop is visible only to this
+            # station's members. No preview/microphone or consent status.
+            for person in s["members"]:
+                person["has_pending"]=bool(person["has_pending"])
             s["drops"] = q(
                 "select id,episode,created,consent from drops where station=:s and author=:u order by created desc",
                 s=sid,
@@ -452,17 +459,20 @@ def state(u=User):
             )
             for e in s["episodes"]:
                 e["parts"] = json.loads(e.pop("manifest"))
+            s["next_broadcast"]=next_broadcast_slot(s,{e["day"] for e in s["episodes"]},
+                                                    datetime.fromtimestamp(as_of,timezone.utc))
             if s["owner"] == u:
                 s["links"] = q(
-                    "select token,remaining from invites where station=:s and remaining>0 and expires>:t",
+                    "select token,remaining,expires from invites where station=:s and remaining>0 and expires>:t",
                     s=sid,
-                    t=int(time.time()),
+                    t=int(as_of),
                 )
         return {
             "id": u,
             "name": q("select name from profiles where id=:u", u=u)[0]["name"],
             "stations": stations,
             "replies": replies(u, q),
+            "server_now":as_of,
         }
 
 
@@ -830,6 +840,29 @@ def due_broadcast(station_row, manual=False, now=None):
     if now.timestamp()<due.timestamp():
         due=datetime.combine(today-timedelta(days=1),alarm,tzinfo=zone)
     return str(due.date()),due.timestamp()
+
+
+def next_broadcast_slot(station_row, occupied_days, now=None):
+    """Next *future* daily slot not already occupied by a cassette.
+
+    This is a schedule opportunity, not a promise of audio or precise Free
+    hosting delivery. Follow the same ZoneInfo fold rule as due_broadcast.
+    """
+    zone=ZoneInfo(station_row["zone"])
+    instant=datetime.now(zone) if now is None else now.astimezone(zone)
+    alarm=datetime.strptime(station_row["alarm"],"%H:%M").time()
+    day=instant.date()
+    # At most len(occupied_days) consecutive days can be reserved. Failed,
+    # working and manual episodes also reserve a day by the existing invariant.
+    for _ in range(len(occupied_days)+2):
+        cutoff=datetime.combine(day,alarm,tzinfo=zone)
+        at=cutoff.timestamp()
+        if at>instant.timestamp() and str(day) not in occupied_days:
+            # Convert the actual instant back across a spring-forward gap.
+            return {"at":at,"day":str(day),
+                    "local_time":datetime.fromtimestamp(at,zone).strftime("%H:%M")}
+        day+=timedelta(days=1)
+    raise RuntimeError("Unable to derive next broadcast slot")
 
 
 def queue(q,s,manual=False,now=None):

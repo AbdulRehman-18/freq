@@ -37,8 +37,9 @@ import { hardware3D, physicalKey } from "./hardware3d";
 import { DialFoley } from "./dial-foley";
 import { installPressFeedback } from "./interaction-feedback";
 import { hostAvailability } from "./host-status";
+import {validSlot,timeRemaining,inviteRemaining,type BroadcastSlot} from "./schedule-status";
 import { canonicalTimeZone, detectStationTimeZone, supportedTimeZones } from "./timezones";
-type Person = { name: string; id: string };
+type Person = { name: string; id: string; has_pending?:boolean };
 type Part = Person & {
   start: number;
   end: number;
@@ -63,7 +64,8 @@ type Station = Person & {
   episodes: Episode[];
   pending: number;
   drops: { id: string; created: number; episode: string; consent?: number }[];
-  links: { token: string; remaining: number }[];
+  links: { token: string; remaining: number; expires?:number }[];
+  next_broadcast?:BroadcastSlot;
 };
 type Letter = {
   id: string;
@@ -76,7 +78,7 @@ type Letter = {
   source: string;
   station: string;
 };
-type State = Person & { stations: Station[]; replies: Letter[] };
+type State = Person & { stations: Station[]; replies: Letter[]; server_now?:number };
 const form = (key: string, value: string) => {
   const f = new FormData();
   f.set(key, value);
@@ -302,11 +304,17 @@ let data: State = {id:"",name:"",stations:[],replies:[]},
   owner = false;
 let mediaLoadGeneration=0;
 let mediaStatus:"idle"|"loading"|"ready"|"failed"="idle";
+let clockAnchor:{at:number;monotonic:number}|undefined;
+function recordServerClock(result:State){
+  clockAnchor=Number.isFinite(result.server_now)?{at:result.server_now!,monotonic:performance.now()}:undefined;
+}
+function serverTime(){return clockAnchor?clockAnchor.at+(performance.now()-clockAnchor.monotonic)/1000:Date.now()/1000;}
 let stopActiveRecording: (() => void) | undefined;
 let mediaInterruptionEpoch=0;
 function pauseActiveRecording() { stopActiveRecording?.(); }
 let cleanup: Run = () => {},
   revision = 0;
+let panelStateRefresh:(()=>void)|undefined;
 const base = () => "stations/" + s!.id;
 const episodes = () => s?.episodes.filter((e) => e.status === "ready") || [];
 const current = () =>
@@ -338,7 +346,7 @@ function resetPanelMotion(){
 }
 function finishClose(restoreFocus = true) {
   resetPanelMotion();
-  cleanup();cleanup=()=>{};
+  cleanup();cleanup=()=>{};panelStateRefresh=undefined;
   if(dialog.open)dialog.close();
   article.replaceChildren();panelTrail=[];delete dialog.dataset.sheet;
   setView("radio");
@@ -609,17 +617,23 @@ function setup() {
     seek = slider("seek");
   gain.value = "75";
   audio.volume = 0.75;
+  let lastAudibleVolume=75;
   gain.style.setProperty("--progress", "75%");
   gain.oninput = () => {
     gain.style.setProperty("--progress", gain.value + "%");
     audio.volume = +gain.value / 100;
     audio.muted = +gain.value === 0;
+    if(+gain.value>0)lastAudibleVolume=+gain.value;
+    gain.setAttribute("aria-valuetext",gain.value+" percent");
+    ui("mute").setAttribute("aria-label",audio.muted?"Unmute":"Mute");
+    ui("mute").setAttribute("aria-pressed",String(audio.muted));
     ui("mute").replaceChildren(icon(audio.muted ? VolumeX : Volume2, 17));
   };
   button("mute").onclick = () => {
-    gain.value = +gain.value ? "0" : "75";
+    gain.value = +gain.value ? "0" : String(lastAudibleVolume);
     gain.dispatchEvent(new Event("input"));
   };
+  gain.dispatchEvent(new Event("input"));
   seek.step = "0.01";
   seek.oninput = () => {
     if (loaded) audio.currentTime = +seek.value;
@@ -700,6 +714,7 @@ function update() {
   ui("duration").textContent = clock(duration());
   seek.max = String(duration());
   seek.value = String(t);
+  seek.setAttribute("aria-valuetext",clock(t)+" of "+clock(duration()));
   seek.disabled = !ep || !loaded;
   seek.style.setProperty("--progress", (100 * t) / (duration() || 1) + "%");
   button("reply").disabled = !p?.author || p.author === data?.id;
@@ -761,6 +776,18 @@ function digits(f: string) {
   ui("scale").style.setProperty("--freq", (+f - 88) * 5 + "%");
   paintRadioAngle(radioDragAngle??dialRotation(+f));
 }
+function renderSchedule(){
+  const alarm=ui("alarm"),slot=s?.next_broadcast;
+  const description=!s?"No station selected":busy()?"Preparing broadcast…":latestStatus()==="failed"?"Broadcast needs a retry":
+    validSlot(slot)?"Next slot · "+slot.local_time+" · "+s.zone:"Daily broadcast at "+s.alarm+" · "+s.zone;
+  const remaining=s&&!busy()&&latestStatus()!=="failed"&&validSlot(slot)?timeRemaining(slot.at,serverTime()):"";
+  const signature=description+"|"+remaining;
+  if(alarm.dataset.scheduleText===signature)return;
+  alarm.dataset.scheduleText=signature;
+  alarm.replaceChildren(icon(Clock3,15),el("span",description,"schedule-clock-label"));
+  if(remaining)alarm.append(el("small",remaining,"schedule-countdown"));
+}
+window.setInterval(()=>{if(!document.hidden&&root.dataset.session==="ready")renderSchedule();},15000);
 function render(jump?: number) {
   s = data.stations.find((x) => x.id === sid) || data.stations[0];
   owner = s?.owner === data.id;
@@ -797,21 +824,15 @@ function render(jump?: number) {
       image.setAttribute("aria-hidden", "true");
       const label = person.id === data.id ? "You" : person.name;
       face.append(image, el("span", label, "member-label"));
-      face.title = art ? label + " · illustrative demo avatar" : label;
+      const queued=person.has_pending===true;
+      if(queued){face.append(el("small","Queued","member-queued"));face.dataset.pending="true";}
+      face.title=label+(queued?" · Shared voice drop queued":"")+(art?" · illustrative demo avatar":"");
+      face.setAttribute("aria-label",label+(queued?", voice drop queued":""));
       ui("schedule-members").append(face);
     }
   }
   ui("invite").hidden = !owner;
-  ui("alarm").replaceChildren(
-    icon(Clock3, 15),
-    s
-      ? busy()
-        ? "Preparing broadcast…"
-        : latestStatus()==="failed"
-          ? "Broadcast needs a retry"
-          : "Daily broadcast at " + s.alarm + " · " + s.zone
-      : "No station selected",
-  );
+  renderSchedule();
   button("broadcast").hidden = !owner;
   button("broadcast").disabled = busy();
   button("broadcast").textContent =
@@ -820,13 +841,14 @@ function render(jump?: number) {
   ui("lcd-station").textContent = s?.name || "Choose a station";
   ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
   root.dataset.broadcastBusy = String(busy());
-  ui("schedule-meta").textContent = s
-    ? latestStatus()==="queued" ? "Waiting for the broadcast worker"
-    : latestStatus()==="working" ? "Preparing voice drops and available narration"
-    : latestStatus()==="failed" ? "Couldn’t finish this cassette. Retry when ready."
-    : s.pending ? s.pending + " recording" + (s.pending === 1 ? "" : "s") + " queued"
-    : "No new recordings queued"
-    : "Create a station to begin";
+  const meta=ui("schedule-meta");
+  meta.setAttribute("aria-live","polite");
+  const status=s?latestStatus()==="queued"?"Waiting for the broadcast worker":
+    latestStatus()==="working"?"Preparing voice drops and available narration":
+    latestStatus()==="failed"?"Couldn’t finish this cassette. Retry when ready.":
+    s.pending?s.pending+" recording"+(s.pending===1?"":"s")+" queued":
+    "No new recordings queued":"Create a station to begin";
+  if(meta.textContent!==status)meta.textContent=status;
   ui("tape-name").textContent = ep ? s!.name : "Blank tape";
   ui("tapefoot").textContent = ep ? clock(duration()) : "—";
   ui("cassette-date").textContent = ep ? date(ep.day) : "No cassette loaded";
@@ -889,9 +911,10 @@ async function refresh() {
   const result = await api("state") as State;
   if (n === revision && epoch===sessionEpoch) {
     const previous = s?.id;
-    data = result;
+    data = result;recordServerClock(result);
     if(setupDone) render();
     if (previous && previous !== s?.id && dialog.open) close(true);
+    else if(dialog.open)panelStateRefresh?.();
   }
 }
 async function remove(path: string, question: string, title: string) {
@@ -906,7 +929,7 @@ function panel(title: string, back=false) {
   const wasClosing=closing;
   const live=getComputedStyle(dialog);
   const from={transform:live.transform,opacity:live.opacity};
-  cleanup();cleanup=()=>{};resetPanelMotion();
+  cleanup();cleanup=()=>{};panelStateRefresh=undefined;resetPanelMotion();
   const view = title === "Inbox" ? "replies" : title === "Cassettes" ? "archive" :
     title === "Station settings" || title === "New station" ? "settings" : "radio";
   const variant = view === "radio" ? "sheet" : "page";
@@ -975,16 +998,23 @@ function panel(title: string, back=false) {
     item("Join a station",()=>panel("Join a station"),UserPlus);
   }
   if (title === "Join a station") {
-    say("Paste a private invitation from your family, or its invitation code.");
-    const invite=input(); invite.placeholder="Invitation link or code";invite.autocomplete="off";invite.spellcheck=false;
-    append(field("Invitation",invite));
+    say("Paste a link or code from your family. Joining gives you access to that station; it does not share any recordings.");
+    const invite=input();invite.placeholder="Invitation link or code";invite.autocomplete="off";invite.spellcheck=false;
+    const error=el("p","","inline-form-feedback");error.setAttribute("role","alert");error.hidden=true;
+    const errorId="invite-help-"+crypto.randomUUID();error.id=errorId;invite.setAttribute("aria-describedby",errorId);
+    const setError=(text:string)=>{error.textContent=text;error.hidden=!text;invite.setAttribute("aria-invalid",String(!!text));};
+    invite.addEventListener("input",()=>setError(""));
+    append(field("Invitation",invite),error);
     const join=action("Join station",async()=>{
       if(!invite.reportValidity())return;
       const token=inviteCode(invite.value);
-      if(!token){message("Use a valid FREQ. invitation link or code.");return;}
-      join.disabled=true;
+      if(!token){setError("Use a valid FREQ. invitation link or code.");invite.focus();return;}
+      setError("");join.disabled=true;join.replaceChildren(icon(UserPlus,16),"Joining…");
       try{const id=await api("invites/redeem",form("token",token));await refresh();select(id);message("Station joined","success");}
-      finally{join.disabled=false;}
+      catch(error){
+        setError(error instanceof ApiError&&error.status===403?error.message+". Ask the station owner for a new link.":error instanceof Error?error.message:"Could not join. Try again.");
+        invite.focus();
+      }finally{join.disabled=false;join.replaceChildren(icon(UserPlus,16),"Join station");}
     },UserPlus,"primary");
     append(join);
   }
@@ -1018,9 +1048,9 @@ function panel(title: string, back=false) {
     say(auth ? "Sign out of this device? Your family's station and recordings remain in the account." :
       "This is a local demo. Signing out removes this browser's demo access key, so the existing demo account cannot be restored here.");
     const signout = action("Sign out", async () => {
-      signout.disabled=true;
+      signout.disabled=true;signout.textContent="Signing out…";
       try { await signOutAccount(); }
-      catch(e){ signout.disabled=false; throw e; }
+      catch(e){signout.disabled=false;signout.textContent="Sign out";throw e;}
     },undefined,"destructive-action");
     append(signout);
     item("Cancel", () => panel("Profile"));
@@ -1100,10 +1130,8 @@ function panel(title: string, back=false) {
         throw error;
       }finally{save.disabled=false;}
     },Check,"primary");
-    if(edit){
-      save.className="settings-save";save.replaceChildren("Save");save.ariaLabel="Save settings";
-      head.insertBefore(save,head.lastElementChild);
-    }else append(save);
+    save.className="settings-save";save.replaceChildren(edit?"Save":"Create");save.ariaLabel=edit?"Save settings":"Create station";
+    head.insertBefore(save,head.lastElementChild);
   }
   if (title === "Inbox") {
     audio.pause();
@@ -1116,7 +1144,8 @@ function panel(title: string, back=false) {
     say("Voice replies are shared only with their sender and recipient.");
     if(!data.replies.length){
       const empty=el("div","","editorial-empty");const emblem=el("span","","empty-emblem");emblem.append(icon(Reply,31));
-      empty.append(emblem,el("strong","No private replies yet."),el("p","Reply while listening to a family member’s recording."));append(empty);
+      empty.append(emblem,el("strong","No private replies yet."),el("p","Reply while listening to a family member’s recording."),
+        action("Back to radio",()=>close(),Radio,"secondary"));append(empty);
     }
     for (const r of data.replies) {
       const player = el("audio");
@@ -1171,36 +1200,66 @@ function panel(title: string, back=false) {
     const inviteCard=el("div","","invite-editorial-card");
     const stamp=el("div","","invite-stamp");stamp.append(icon(UserPlus,23),el("span","PRIVATE INVITE"));
     const numbers=el("div","","invite-numbers"),time=el("div"),members=el("div");
-    time.append(el("strong","24h"),el("small","Link active"));members.append(el("strong","05"),el("small","New members"));
+    time.append(el("strong","24h"),el("small","Link validity"));members.append(el("strong","05"),el("small","Maximum joins"));
     numbers.append(time,members);inviteCard.append(stamp,el("strong","Bring your people.","invite-editorial-heading"),numbers);append(inviteCard);
-    say("Each link works for 24 hours and up to five new members.");
+    say("Each link works for 24 hours and up to five new members. Share it only with the people you intend to invite.");
+    const linkResult=el("div","","invite-link-result"),activeLinks=el("div","","invite-active-list");
+    const stationId=s.id,invitesPath="stations/"+stationId+"/invites";
+    const currentPanel=()=>dialog.open&&dialog.dataset.sheet===title&&s?.id===stationId&&linkResult.isConnected;
+    let inviteListSignature="";
+    const renderLinks=()=>{
+      if(!currentPanel())return;
+      const links=(s?.links||[]).filter(l=>l.expires===undefined||l.expires>serverTime());
+      const signature=JSON.stringify(links.map(l=>[l.token,l.remaining,inviteRemaining(l.expires,serverTime())]));
+      if(signature===inviteListSignature)return;
+      inviteListSignature=signature;
+      activeLinks.replaceChildren(el("h3","Active links","settings-section-label"));
+      if(!links.length){activeLinks.append(el("p","No active links. Create one when you’re ready to invite someone."));return;}
+      for(const [i,l] of links.entries()){
+        const entry=el("div","","invite-active-row"),copy=el("div","","invite-active-copy");
+        copy.append(el("strong","Link "+(i+1)+" · "+l.remaining+" "+(l.remaining===1?"use":"uses")+" left"),el("small",inviteRemaining(l.expires,serverTime())));
+        entry.append(copy,action("Revoke",()=>remove(invitesPath+"/"+l.token,"Revoke invite?",title),undefined,"secondary"));
+        activeLinks.append(entry);
+      }
+    };
     const create=action("Create invite link",async()=>{
-      create.disabled=true;
+      create.disabled=true;create.replaceChildren(icon(UserPlus,16),"Creating link…");
+      const epoch=sessionEpoch;
       try{
-        const token=await api(base()+"/invites",{});
-        await refresh();panel(title);
-        const link=input(location.origin+"/#invite="+token);
-        link.readOnly=true;link.onfocus=()=>link.select();
-        append(field("Private invite link",link));message("Private link created","success");
-        primary("Copy link",async()=>{
+        const token=await api(invitesPath,{});
+        if(epoch!==sessionEpoch||!currentPanel())return;
+        // The raw secret is returned once. Show it immediately even when
+        // following state refresh fails, without creating another link.
+        const link=input(location.origin+"/#invite="+token);link.readOnly=true;link.onfocus=()=>link.select();
+        const copy=action("Copy link",async()=>{
           try{await navigator.clipboard.writeText(link.value);message("Link copied","success");}
           catch{link.focus();link.select();message("Select and copy this invitation link.");}
-        },Copy);
-      }finally{create.disabled=false;}
+        },Copy,"secondary");
+        const options=el("div","","invite-share-actions");options.append(copy);
+        if(typeof navigator.share==="function")options.append(action("Share link",async()=>{
+          try{await navigator.share({title:"Join my FREQ. station",url:link.value});}
+          catch(error){if(!(error instanceof DOMException&&error.name==="AbortError")){link.focus();link.select();message("Share unavailable. Copy the invitation link instead.");}}
+        },undefined,"primary"));
+        linkResult.replaceChildren(el("strong","Private link ready"),field("Private invite link",link),options);
+        message("Private link created","success");
+        try{await refresh();if(currentPanel())renderLinks();}
+        catch{if(epoch===sessionEpoch&&currentPanel()){connection(true);message("Link created. The invite list will refresh when connected.","success");}}
+      }finally{create.disabled=false;create.replaceChildren(icon(UserPlus,16),"Create invite link");}
     },UserPlus,"primary");
-    append(create);
-    s.links.forEach((l, i) =>
-      row(
-        "Link " + (i + 1) + " · " + l.remaining + " uses left",
-        "Revoke",
-        () => remove(base() + "/invites/" + l.token, "Revoke invite?", title),
-      ),
-    );
+    append(create,linkResult,activeLinks);renderLinks();panelStateRefresh=renderLinks;
   }
   if (title === "Cassettes") {
     say("Every broadcast from " + s.name + " becomes a cassette.");
     if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
-    if (!episodes().length) append(el("p", "Your first broadcast will appear here.", "empty-state"));
+    if(!episodes().length){
+      const empty=el("div","","archive-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(CassetteTape,27));
+      const explanation=busy()?"Your broadcast is being prepared. Return here when the cassette is ready.":
+        latestStatus()==="failed"?"A broadcast could not finish. The station owner can retry it.":
+        s.pending?"Voice drops are queued for the next available broadcast slot.":"Record a voice drop to begin your family’s first broadcast.";
+      empty.append(emblem,el("strong","Your first broadcast will appear here."),el("p",explanation),
+        action(busy()?"Back to radio":"Record a voice drop",()=>busy()?close():panel("Record"),busy()?Radio:Mic,"secondary"));
+      append(empty);
+    }
     const grid = el("div", "", "archive-grid");
     for (const e of episodes()) {
       const tile = action("", () => select(s!.id, e.id), undefined, "archive-tile");
@@ -1270,9 +1329,8 @@ function recorder(p: Part | undefined, offset: number) {
   const badge = el("i", p ? initial(p.name) : "", "avatar");
   if (!p) badge.append(icon(Mic, 20));
   const copy = el("div", "", "record-copy");
-  copy.append(el("strong", p ? "To " + p.name : "A voice drop"), el("p", p
-    ? "Private reply at " + clock(offset)
-    : "Share up to 60 seconds with your station."));
+  copy.append(el("strong",p?"To "+p.name:"A voice drop"),
+    el("p",p?"Private reply at "+clock(offset):"To "+(s?.name||"your station")+" · up to 60 seconds"));
   info.append(badge, copy);
   const bar = el("div", "", "meter"),
     area = el("div", "", "take");
@@ -1419,7 +1477,7 @@ function recorder(p: Part | undefined, offset: number) {
         const recorded = clock(Math.max(0, (performance.now() - startedAt) / 1000));
         area.replaceChildren(
           faceplate("preview", el("div", recorded, "record-clock"), player),
-          el("p", "Recording preview", "record-status"));
+          el("p", "Recording preview · not shared yet", "record-status"));
         if (!p) {
           const option = field(
             "Allow Sarvam to process this recording for captions, translations and host narration.",
@@ -1441,7 +1499,9 @@ function recorder(p: Part | undefined, offset: number) {
               f.set("lang", lang.value);
               f.set("consent",String(consent.checked&&aiConfigured!==false));
             }
-            send.disabled = discard.disabled = true;
+            send.disabled=discard.disabled=true;
+            const label=p?"Send privately":"Share with station";
+            send.replaceChildren(icon(Send,16),p?"Sending…":"Sharing…");
             try {
               const epoch=sessionEpoch;
               await api(target,f);
@@ -1454,7 +1514,8 @@ function recorder(p: Part | undefined, offset: number) {
               try{await refresh();}
               catch{if(epoch===sessionEpoch){connection(true);message(saved+". Reconnecting…","success");}}
             } finally {
-              send.disabled = discard.disabled = false;
+              send.disabled=discard.disabled=false;
+              send.replaceChildren(icon(Send,16),label);
             }
           },
           Send,
@@ -1464,7 +1525,7 @@ function recorder(p: Part | undefined, offset: number) {
         area.append(buttons);
         area.append(el("p", p
           ? "This reply is sent privately and never processed by Sarvam."
-          : "Nothing is uploaded until you choose Share with station. AI processing is optional.", "privacy-note"));
+          : "Only members of "+(s?.name||"your station")+" can listen. Nothing uploads until you share; AI processing is optional.", "privacy-note"));
       };
       const end = action("Stop", stop, Square, "mechanical-key"),
         elapsed = el("div", "0:00", "record-clock");
@@ -1813,10 +1874,10 @@ function showCreateStation(){
 
 }
 function showJoinStation(){
-  const {content,top,copy}=shell("join","Join the family.","Use the private invitation your family shared with you.","Join station");
+  const {content,top,copy}=shell("join","Join the family.","Use the private invitation your family shared. Joining never shares a recording automatically.","Join station");
   addShellBack(top,()=>{if(data.stations.length){localStorage.removeItem("invite");resumeInviteError="";revealRadio();}else showStationStart();});
   const ticket=el("div","","editorial-notice join-ticket"),badge=el("span","","notice-icon");badge.append(icon(UserPlus,24));
-  const info=el("div");info.append(el("strong","Private invitation"),el("small",storedInvite()?"Invitation ready to accept":"Join with a link or code"));ticket.append(badge,info);content.insertBefore(ticket,copy.nextSibling);
+  const info=el("div");info.append(el("strong","Private invitation"),el("small",storedInvite()?"Invitation received · confirmed when you join":"Join with a link or code"));ticket.append(badge,info);content.insertBefore(ticket,copy.nextSibling);
   const display=input(data.name==="Listener"?"":data.name);display.maxLength=32;display.setAttribute("autocomplete","nickname");display.placeholder="Your name";
   const inv=input(storedInvite());inv.autocomplete="off";inv.spellcheck=false;inv.placeholder="Invitation link or code";
   const f=sessionForm(content,[field("Your display name",display),field("Invitation",inv)],"Join station",async()=>{
@@ -1891,7 +1952,7 @@ function clearAccount(){
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
   lockedSignIn=false;finishClose(false);
-  data={id:"",name:"",stations:[],replies:[]};s=undefined;ep=undefined;sid="";eid="";owner=false;
+  data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
   if(setupDone)render();
   root.dataset.captions="false";button("cc").setAttribute("aria-pressed","false");
   connection(false);
@@ -1950,7 +2011,7 @@ async function enterAccount(identity:string){
         }
       }
       if(epoch!==sessionEpoch)return;
-      data=result;
+      data=result;recordServerClock(result);
       if(!setupDone){setup();setupDone=true;}
       const saved=resumeState();
       const selected=result.stations.find(st=>st.id===(joined?sid:saved?.station||localStorage.station))||result.stations[0];

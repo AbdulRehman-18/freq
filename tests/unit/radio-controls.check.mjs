@@ -43,4 +43,17 @@ test("host availability uses actual voiced manifest only, not consent inference"
  expect(hostAvailability([{...original,captions:{"en-IN":"Fictional words"}}],true).label).toBe("Captions · no host");
  expect(hostAvailability([{...original,captions:{"en-IN":"Fictional words"}}],false).detail.includes("available captions")).toBe(true);
 });
+import {timeRemaining,inviteRemaining,validSlot} from "../../frontend/schedule-status.ts";
+test("schedule and invite summaries never invent future or active status",()=>{
+ expect(timeRemaining(100,100)).toBe("Slot reached");
+ expect(timeRemaining(159,100)).toBe("In <1m");
+ expect(timeRemaining(100+3600+120,100)).toBe("In 1h 2m");
+ expect(timeRemaining(100+90000,100)).toBe("In 1d 1h");
+ expect(validSlot({at:100,day:"2027-01-01",local_time:"20:00"})).toBe(true);
+ expect(validSlot(undefined)).toBe(false);
+ expect(validSlot({at:100,day:"2027-01-01",local_time:"24:90"})).toBe(false);
+ expect(inviteRemaining(undefined,100)).toBe("Expiry unavailable");
+ expect(inviteRemaining(99,100)).toBe("Expired");
+ expect(inviteRemaining(100+7200,100)).toBe("Expires in 2h");
+});
 console.log(total+" control checks passed");
