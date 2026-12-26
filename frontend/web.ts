@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Settings,
+  Search,
   Reply,
   Subtitles,
   X,
@@ -63,10 +64,19 @@ type Station = Person & {
   members: Person[];
   episodes: Episode[];
   pending: number;
-  drops: { id: string; created: number; episode: string; consent?: number }[];
+  drops: { id: string; created: number; episode: string; consent?: number; memory_enabled?:number; memory_category?:string|null }[];
   links: { token: string; remaining: number; expires?:number }[];
   next_broadcast?:BroadcastSlot;
 };
+const memoryTopics:Record<string,string>={uncategorized:"Uncategorized",daily:"Daily life",news:"Family news",memories:"Memories",celebration:"Celebration",advice:"Advice",other:"Other"};
+type MemoryHit={segment:string;episode:string;revision:number;day:string;name:string;start:number;end:number;category:string;excerpt:string};
+type MemoryResponse={mode:"keyword"|"semantic";reason:string|null;searched:number;limit:number;results:MemoryHit[]};
+function topicSelect(selected="",any=false){
+  const picker=el("select");
+  if(any)picker.add(new Option("Any topic",""));
+  for(const [key,label] of Object.entries(memoryTopics))picker.add(new Option(label,key));
+  picker.value=selected;return picker;
+}
 type Letter = {
   id: string;
   sender: string;
@@ -930,7 +940,7 @@ function panel(title: string, back=false) {
   const live=getComputedStyle(dialog);
   const from={transform:live.transform,opacity:live.opacity};
   cleanup();cleanup=()=>{};panelStateRefresh=undefined;resetPanelMotion();
-  const view = title === "Inbox" ? "replies" : title === "Cassettes" ? "archive" :
+  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" ? "archive" :
     title === "Station settings" || title === "New station" ? "settings" : "radio";
   const variant = view === "radio" ? "sheet" : "page";
   if(previous&&previous!==title&&!back)panelTrail.push(previous);
@@ -1250,6 +1260,7 @@ function panel(title: string, back=false) {
   }
   if (title === "Cassettes") {
     say("Every broadcast from " + s.name + " becomes a cassette.");
+    item("Memory Finder",()=>panel("Memory Finder"),Search);
     if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
     if(!episodes().length){
       const empty=el("div","","archive-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(CassetteTape,27));
@@ -1300,14 +1311,90 @@ function panel(title: string, back=false) {
       }
     }
   }
+  if(title==="Memory Finder"){
+    const currentStation=s.id,epoch=sessionEpoch;
+    const search=el("div","","memory-search");
+    const query=input();query.required=false;query.maxLength=180;query.placeholder="E.g. the bicycle story";query.autocomplete="off";
+    const topics=topicSelect("",true),status=el("p","Choose a memory or a topic to find a shared moment.","memory-status"),results=el("div","","memory-results");
+    status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+    let sequence=0;
+    const current=()=>epoch===sessionEpoch&&s?.id===currentStation&&dialog.open&&dialog.dataset.sheet===title&&search.isConnected&&!closing;
+    const doSearch=async(semantic:boolean)=>{
+      if(!query.value.trim()&&!topics.value){status.textContent="Enter a memory or choose a topic.";query.focus();return;}
+      const n=++sequence;words.disabled=meaning.disabled=true;
+      status.textContent=semantic?"Searching by meaning…":"Finding matching words…";results.replaceChildren();
+      try{
+        const response=await api("stations/"+currentStation+"/memory/search",{query:query.value.trim(),semantic,category:topics.value||null}) as MemoryResponse;
+        if(!current()||n!==sequence)return;
+        status.textContent=(response.mode==="semantic"?"Meaning and keyword matches":"Keyword matches")+" · "+response.results.length+" found · "+response.searched+" eligible stories searched (up to "+response.limit+").";
+        if(response.reason)status.textContent+=" "+response.reason;
+        if(!response.results.length){results.append(el("p","No matching shared memories. Try another word or topic. Only ready recordings whose authors opted in are searchable.","privacy-note"));return;}
+        for(const hit of response.results){
+          const tile=action("",async()=>{
+            await refresh();if(!current())return;
+            const e=s?.episodes.find(v=>v.id===hit.episode&&v.revision===hit.revision&&v.status==="ready");
+            const part=e?.parts.find(v=>v.id===hit.segment&&v.author&&Math.abs(v.start-hit.start)<.01);
+            // Revalidate this exact result on the private API, avoiding a new
+            // query, provider call or a stale permission/revision.
+            let checked:MemoryHit|undefined;
+            try{checked=await api("stations/"+currentStation+"/memory/"+hit.segment) as MemoryHit;}catch(error){if(!(error instanceof ApiError&&[403,404].includes(error.status)))throw error;}
+            if(!current())return;
+            if(!part||!checked||checked.episode!==hit.episode||checked.revision!==hit.revision){
+              results.replaceChildren();status.textContent="This memory changed or is no longer shared. Search again.";return;
+            }
+            select(currentStation,hit.episode,hit.start);
+          },undefined,"memory-result");
+          const line=el("div","","memory-result-top");line.append(el("strong",hit.name),el("small",date(hit.day)+" · "+clock(hit.start)));
+          tile.append(line,el("span",hit.excerpt,"memory-excerpt"),el("small",memoryTopics[hit.category]||"Uncategorized","memory-topic"));
+          tile.setAttribute("aria-label","Open memory from "+hit.name+" on "+date(hit.day)+" at "+clock(hit.start));results.append(tile);
+        }
+      }catch(error){if(current()&&n===sequence)status.textContent=error instanceof Error?error.message:"Search unavailable. Try again.";}
+      finally{if(current()&&n===sequence)words.disabled=meaning.disabled=false;}
+    };
+    const words=action("Search by words",()=>doSearch(false),Search,"secondary"),meaning=action("Search by meaning",()=>doSearch(true),Search,"primary");
+    query.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();void perform(words,()=>doSearch(false));}});
+    const actions=el("div","","memory-actions");actions.append(words,meaning);
+    search.append(field("Find a memory",query),field("Topic",topics),actions,
+      el("p","Only opted-in ready station captions are searched. Search by words stays on FREQ's server; Search by meaning sends your search text and permitted captions to Sarvam. Private replies are never included.","privacy-note"),status,results);
+    append(search);item("Manage my recordings",()=>panel("My recordings"),Mic);
+  }
   if (title === "My recordings") {
     item("My profile",()=>panel("Profile"),Users);
     if (!s.drops.length) say("No recordings yet.");
     for(const d of s.drops){
       const label=new Date(d.created*1000).toLocaleDateString()+" · "+(d.episode?"On tape":"Queued");
       row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording and related replies? Downloaded copies cannot be recalled.",title));
+      if(d.consent===1){
+        const card=el("div","","memory-preference");
+        card.append(el("strong",d.memory_enabled?"Shared in Memory Finder":"Not shared in Memory Finder"),el("p","Separate author permission for searchable captions and suggested topics. No private replies; you can stop sharing at any time.","privacy-note"));
+        card.append(action(d.memory_enabled?"Remove from Memory Finder":"Include in Memory Finder",async()=>{
+          if(!d.memory_enabled&&!confirm("Allow Sarvam to process this recording's ready captions for Memory Finder and optional topic suggestions? Family members can search them; you can withdraw this permission later."))return;
+          const epoch=sessionEpoch,currentStation=s?.id;
+          await api("drops/"+d.id+"/memory",{enabled:!d.memory_enabled});
+          await refresh();if(epoch===sessionEpoch&&s?.id===currentStation&&card.isConnected&&dialog.dataset.sheet===title){panel(title);message(d.memory_enabled?"Removed from Memory Finder":"Included in Memory Finder","success");}
+        },undefined,"secondary"));
+        if(d.memory_enabled){
+          const topic=topicSelect(d.memory_category||"uncategorized"),hint=el("p","Your topic is only saved when you select Save topic.","privacy-note");hint.setAttribute("role","status");
+          const save=action("Save topic",async()=>{
+            const epoch=sessionEpoch,currentStation=s?.id;
+            await api("drops/"+d.id+"/memory/topic",{category:topic.value});
+            await refresh();if(epoch===sessionEpoch&&s?.id===currentStation&&card.isConnected&&dialog.dataset.sheet===title){panel(title);message("Topic saved","success");}
+          },undefined,"secondary");
+          const suggest=action("Suggest topic",async()=>{
+            const epoch=sessionEpoch,currentStation=s?.id;suggest.disabled=true;hint.textContent="Asking Sarvam Prism…";
+            try{const response=await api("drops/"+d.id+"/memory/suggest",{});
+              if(epoch!==sessionEpoch||s?.id!==currentStation||!card.isConnected||dialog.dataset.sheet!==title)return;
+              if(response.category&&Object.hasOwn(memoryTopics,response.category))topic.value=response.category;
+              hint.textContent=response.status==="suggested"?"Suggested: "+(memoryTopics[response.category]||"Uncategorized")+". Review and save when ready.":response.status==="uncertain"?"Not certain. Choose a topic or leave Uncategorized.":"Suggestion unavailable. You can choose your own topic.";
+            }catch(error){if(card.isConnected)hint.textContent=error instanceof Error?error.message:"Suggestion unavailable.";}
+            finally{suggest.disabled=false;}
+          },undefined,"secondary");
+          card.append(field("Story topic",topic),hint);const actions=el("div","","memory-actions");actions.append(suggest,save);card.append(actions);
+        }
+        append(card);
+      }
       if(d.consent===1)row(label+" · AI consent given","Withdraw AI consent",async()=>{
-        if(!confirm("Withdraw AI consent? Future AI processing of this recording stops. Generated captions and host narration will be removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
+        if(!confirm("Withdraw AI consent? Future AI processing stops. Generated captions, host narration and Memory Finder data are removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
         await api("drops/"+d.id+"/withdraw-consent",{}, "POST");await refresh();panel(title);message("AI consent withdrawn","success");
       });
     }
@@ -1471,8 +1558,10 @@ function recorder(p: Part | undefined, offset: number) {
         player.src = preview = URL.createObjectURL(blob);
         const id = crypto.randomUUID(),
           lang = language(s?.lang||"en-IN"),
-          consent = el("input");
+          consent = el("input"), memoryOptIn=el("input");
+        memoryOptIn.type="checkbox";memoryOptIn.disabled=true;
         consent.type = "checkbox";
+        consent.addEventListener("change",()=>{memoryOptIn.disabled=!consent.checked||aiConfigured===false;if(memoryOptIn.disabled)memoryOptIn.checked=false;});
         consent.disabled=aiConfigured===false;
         const recorded = clock(Math.max(0, (performance.now() - startedAt) / 1000));
         area.replaceChildren(
@@ -1484,7 +1573,8 @@ function recorder(p: Part | undefined, offset: number) {
             consent,
           );
           option.className = "opt";
-          area.append(field("Spoken language", lang), option);
+          const memoryOption=field("Include this recording in Memory Finder. Its captions may be sent to Sarvam for meaning search and optional topic suggestions.",memoryOptIn);memoryOption.className="opt";
+          area.append(field("Spoken language", lang), option,memoryOption);
           if(aiConfigured===false)area.append(el("p","AI processing is not configured on this server. Your original voice can still be shared.","privacy-note"));
         }
         const buttons = el("div", "", "record-actions"),
@@ -1498,6 +1588,7 @@ function recorder(p: Part | undefined, offset: number) {
             else {
               f.set("lang", lang.value);
               f.set("consent",String(consent.checked&&aiConfigured!==false));
+              f.set("memory_opt_in",String(memoryOptIn.checked&&consent.checked&&aiConfigured!==false));
             }
             send.disabled=discard.disabled=true;
             const label=p?"Send privately":"Share with station";

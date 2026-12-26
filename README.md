@@ -21,6 +21,7 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 | **Daily broadcast** | Combine original voices with available captions and spoken host transitions. Broadcast now or retry an unfinished cassette. |
 | **Private replies** | Reply to a particular speaker and timestamp, visible only to the sender and recipient. |
 | **Cassette archive** | Revisit past episodes, seek or skip segments, select available captions and restore listening position without autoplay. |
+| **Memory Finder** | Find an author-opted-in story by words or meaning, filter reviewed topics and jump to its original cassette timestamp. |
 
 A real interactive radio built with Three.js: machined tuning knob, recessed mechanical buttons, live LCD, recording lamp and moving cassette reels. Responsive semantic controls, keyboard navigation, reduced motion and a CSS fallback remain available. No static device screenshot powers the interface.
 
@@ -28,7 +29,7 @@ A real interactive radio built with Three.js: machined tuning knob, recessed mec
 
 ## Sarvam integration
 
-**4 implemented and live-tested · 7 planned/candidate.** The roadmap below is not represented as completed product usage.
+**6 implemented · 4 live-tested · 2 new integrations offline-tested · 5 planned/candidate.** The two new endpoints and their hosted release still need live verification; planned features are not claimed as completed.
 
 | Sarvam product | Status | Purpose |
 | --- | --- | --- |
@@ -36,15 +37,15 @@ A real interactive radio built with Three.js: machined tuning knob, recessed mec
 | [Mayura / Sarvam Translate](https://docs.sarvam.ai/api/api-guides-tutorials/text-processing/overview) | **Integrated: translation API** | `sarvam-translate:v1` · `POST /translate` — localized and English captions. The actual model used is Sarvam Translate, not `mayura:v1`. |
 | [Sarvam 105B](https://docs.sarvam.ai/api/token-factory/chat-completions) | **Integrated** | `sarvam-105b` · `POST /v2/chat/completions` — choose a predefined, validated host transition without inventing quotes. |
 | [Bulbul](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/overview) | **Integrated** | `bulbul:v3` · `POST /text-to-speech` — render available multilingual host narration. |
-| [Token Factory](https://docs.sarvam.ai/api/token-factory/embeddings-api) | Planned | Memory Finder: semantic search over opted-in archive captions with `embeddinggemma-2`, returning the original moment. |
-| [Sarvam Prism](https://docs.sarvam.ai/api/token-factory/decisions-api) | Planned | Suggest editable story categories from consented captions; leave uncertain matches unclassified. |
+| [Token Factory](https://docs.sarvam.ai/api/token-factory/models/embeddinggemma-2) | **Implemented · offline-tested** | `embeddinggemma-2` · `POST /v2/embeddings` — opted-in archive semantic search, keyword fallback and actual timestamp. |
+| [Sarvam Prism](https://docs.sarvam.ai/api/token-factory/decisions-api) | **Implemented · offline-tested** | `sarvam-prism` · `POST /v2/systemone` — bounded story-topic suggestions; uncertain results stay Uncategorized, author reviews and saves. |
 | [Dictate](https://docs.sarvam.ai/api/api-guides-tutorials/dictate/overview) | Planned | Turn a deliberately selected recording into an editable memory note, reviewed by its author. |
 | [Document AI](https://docs.sarvam.ai/doc-ai/getting-started/overview) | Planned | Extract a family letter or handwritten recipe after explicit selection, then review before saving. |
 | [Voice Agents](https://docs.sarvam.ai/voice-agents/overview) | Candidate | Authenticated, user-initiated spoken navigation for relatives who prefer voice. |
 | [Content Studio](https://docs.sarvam.ai/creative/studio-overview) | Candidate | Optional labelled localized editions of approved recordings, preserving originals; separate consent required for any cloning. |
 | [Cowork](https://www.sarvam.ai/indus-cowork/plans) | Candidate | Review-first weekly show planning through [Managed Agents](https://docs.sarvam.ai/managed-agents/overview), with explicitly shared context only. |
 
-Implementation: [`backend/worker.py`](backend/worker.py) (`captions`, `host`, `produce`) · [language profiles](shared/languages.json) · [manifest-based host status](frontend/host-status.ts). Token Factory already serves language models; the proposed embedding search is a separate feature, not claimed by the existing 105B call.
+Implementation: [`backend/worker.py`](backend/worker.py) (`captions`, `host`, `produce`) · [language profiles](shared/languages.json) · [manifest-based host status](frontend/host-status.ts). [Memory provider adapter](backend/memory.py) implements separate embedding search and Prism decisions; this is not another claim for the existing 105B call.
 
 ## Architecture
 
@@ -62,6 +63,10 @@ flowchart TD
     O --> F["FFmpeg · episode MP3 + manifest"]
     M --> F
     F --> E["Radio player · cassette · private replies"]
+    F --> P{"Separate author memory consent?"}
+    P -->|Explicit search| MF["EmbeddingGemma 2 · Memory Finder"]
+    P -->|Author requests| PR["Prism · editable topic"]
+    MF --> E
 ```
 
 | Layer | Source |
@@ -69,6 +74,7 @@ flowchart TD
 | Adaptive interface and model | [Exact contract](radio/app.contract), [client](frontend/web.ts), [hardware](frontend/hardware3d.ts), [CSS](frontend/radio.css) |
 | Privacy, identity, durable jobs | [API](backend/api.py), [security](backend/server_security.py), [worker](backend/worker.py) |
 | Scheduled recovery | [Cron SQL](scripts/sql/supabase-cron.sql), [Render supervisor](scripts/serve-render.py) |
+| Memory Finder | [Memory adapter](backend/memory.py), [private v3 migration](scripts/sql/memory-v3.sql) |
 | Hybrid mobile clients | [iOS](ios/), [Android](android/), [native guide](docs/NATIVE-CLIENTS.md) |
 
 Unique station/day keys, episode leases, revisions and idempotent uploads protect against duplicate jobs and stale media. FFmpeg assembles actual audio with segment timings. One web client serves browser and native development hosts.
@@ -78,6 +84,7 @@ Unique station/day keys, episode leases, revisions and idempotent uploads protec
 - Email OTP, server-verified membership, private storage and RLS-protected hosted tables. Invitation links last 24 hours and allow up to five new members.
 - AI consent is per recording, default off. Original voices remain playable even if AI processing fails. Private replies bypass Sarvam.
 - Provider keys are server-only; cached captions and bounded requests limit consumption. Host status reflects actual narration in the episode manifest.
+- Memory Finder has separate, default-off author consent. Search by words stays on FREQ; explicit meaning search sends the query and permitted ready captions to Sarvam. Private replies and unconsented recordings are excluded. Revocation/deletion clears derived data; earlier provider requests cannot be recalled.
 - Deleting a voice drop or withdrawing consent invalidates and rebuilds affected episodes. Previously downloaded copies and already-submitted provider requests cannot be recalled.
 - No always-on microphone, automatic public sharing, voice cloning or claim of end-to-end encryption.
 
@@ -139,7 +146,7 @@ See [native clients](docs/NATIVE-CLIENTS.md) for installation, microphone permis
 <summary><b>Deploy with Supabase + Render Free</b></summary>
 
 1. Configure the dedicated Supabase Auth project, custom SMTP and code-only **Confirm sign up** and **Magic link** templates with `{{ .Token }}`; set the exact HTTPS redirect origin.
-2. Use the private `freq` Storage bucket and existing schema v2 with RLS. Hosted startup validates schema and grants without silently modifying them.
+2. Keep the existing private `freq` Storage bucket. Phase 6A requires the reviewed [v2→v3 migration](scripts/sql/memory-v3.sql) before deploying its matching release: 13 RLS-protected server-only tables. No backfill or silent hosted schema change. [Deployment gate](docs/RENDER.md#phase-6a-private-memory-migration).
 3. Deploy the reviewed `dist/` to one Docker web service; [the supervisor](scripts/serve-render.py) starts one API and one bounded episode worker. Configure runtime Secret Files, not client variables or committed keys.
 4. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
 
@@ -152,8 +159,8 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | 32/32 tests passed. Includes actual local PostgreSQL with pgcrypto and inert Vault/HTTP substitutes, cutoff parity, signed scheduler, idempotence and privacy. |
-| **Client** | TypeScript and 4/4 unit checks passed; 27 distinct browser scenarios covered across broad and focused runs. Final exact static bundle passed 7 focused cases plus the dedicated synthetic flow. |
+| **Backend** | 38/38 passed, including actual disposable PostgreSQL v3 migration, private grants, scheduler, consent/cache invalidation and malformed model response checks. |
+| **Client** | TypeScript and 5/5 control checks passed. 28 ordinary browser scenarios plus both guarded fake-provider journeys passed across runs; final exact static bundle passed the new memory journey and four affected regressions. |
 | **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
 | **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler delivery not yet verified. |
 
@@ -173,7 +180,7 @@ Browser tests require a fresh disposable local fixture on port 4187, with real h
 TEST_ORIGIN=http://127.0.0.1:4187 bun run test --workers=1
 ```
 
-The harness rejects port 8000 and hosted origins. The dedicated two-account AI fixture uses [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py), never real credentials; ordinary browser runs skip that case. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
+The harness rejects port 8000 and hosted origins. Dedicated AI fixtures use [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py) and [mocked memory API](tests/fixtures/fake-memory-api.py), never real credentials; ordinary browser runs skip those two cases. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
 
 Optional real-provider smoke commands require explicit authorization and confirmed prepaid credit:
 

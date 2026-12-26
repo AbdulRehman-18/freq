@@ -808,3 +808,128 @@ def test_schedule_and_invite_status_are_membership_scoped_and_truthful():
     # Existing manual broadcast reserves this day's daily slot, even if
     # before the configured cutoff, so next display cannot promise another.
     assert selected(owner)["next_broadcast"]["day"]>selected(owner)["episodes"][0]["day"]
+
+
+def share_memory_fixture(c,s,consent=True,opt=True):
+    response=c.post(f"/stations/{s}/drops",files={"audio":("sample.mp3",sample,"audio/mpeg")},
+        data={"request_id":uuid4().hex,"consent":str(consent),"memory_opt_in":str(opt),"lang":"en-IN"})
+    return response
+
+
+def test_memory_finder_semantic_cache_privacy_and_editable_prism(monkeypatch):
+    import httpx
+    from backend import memory
+    owner,author,listener,outside=[account() for _ in range(4)]
+    s=station(owner);join(owner,s,author);join(owner,s,listener);base=f"/stations/{s}/memory"
+    assert share_memory_fixture(author,s,False,True).status_code==422
+    opted=share_memory_fixture(author,s).json()
+    withheld=share_memory_fixture(listener,s,True,False).json()
+    assert isinstance(opted,str) and isinstance(withheld,str)
+    assert owner.post(base+"/search",json={"query":"tomatoes"}).json()["results"]==[] # pending not ready
+    monkeypatch.setattr(worker,"KEY",None)
+    monkeypatch.setattr(worker,"captions",lambda e,d,pcm,lang:{"en-IN":"We planted tomatoes in the garden." if d["id"]==opted else "Confidential unindexed banana story."})
+    eid=owner.post(f"/stations/{s}/episodes").json();worker.produce(claim_fixture(eid))
+    assert owner.post(base+"/search",json={"query":"banana"}).json()["results"]==[]
+    d=owner.post(base+"/search",json={"query":"tomatoes","semantic":True}).json()
+    assert d["mode"]=="keyword" and "unavailable" in d["reason"] and d["results"][0]["segment"]==opted
+    assert d["results"][0]["episode"]==eid and d["results"][0]["end"]>d["results"][0]["start"]
+    assert listener.get(base+"/"+opted).json()["segment"]==opted
+    assert outside.post(base+"/search",json={"query":"tomatoes"}).status_code==403
+    assert outside.get(base+"/"+opted).status_code==403
+    assert listener.post(f"/drops/{opted}/memory/topic",json={"category":"daily"}).status_code==403
+    assert listener.post(f"/drops/{opted}/memory/suggest",json={}).status_code==403
+    assert listener.post(f"/drops/{opted}/memory",json={"enabled":False}).status_code==403
+    reply=send(listener,f"/segments/{opted}/replies",ai=True).json()
+    assert listener.post(f"/drops/{reply}/memory",json={"enabled":True}).status_code==403
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    calls=[];unit=[1.0]+[0.0]*767
+    def transport(url,**kw):
+        assert kw["headers"]["api-subscription-key"]=="fixture-only-not-real"
+        assert not kw["follow_redirects"] and not kw["trust_env"]
+        payload=kw["json"];calls.append((url,payload))
+        if url.endswith("/v2/embeddings"):
+            assert payload["model"]=="embeddinggemma-2" and payload["encoding_format"]=="float"
+            assert payload["input"][0].startswith("task: search result | query: ")
+            assert all(v=="title: none | text: We planted tomatoes in the garden." for v in payload["input"][1:])
+            # Deliberately reversed result order to test documented index mapping.
+            return httpx.Response(200,json={"model":"embeddinggemma-2","data":[{"index":i,"embedding":unit} for i in reversed(range(len(payload["input"])))]})
+        assert url.endswith("/v2/systemone") and payload["model"]=="sarvam-prism"
+        assert payload["state"]=="We planted tomatoes in the garden."
+        assert payload["questions"]["topic"]["type"]=="choice"
+        probs={k:(.94 if k=="daily" else .01) for k in memory.TOPICS}
+        return httpx.Response(200,json={"model":"sarvam-prism","answers":{"topic":{"type":"choice","choice":"daily","probabilities":probs}}})
+    monkeypatch.setattr(memory,"_post",transport)
+    for _ in range(2):
+        result=owner.post(base+"/search",json={"query":"vegetable harvest","semantic":True}).json()
+        assert result["mode"]=="semantic" and [r["segment"] for r in result["results"]]==[opted]
+        assert "embedding" not in result["results"][0] and "permission_id" not in result["results"][0]
+    assert len(calls)==2 and len(calls[0][1]["input"])==2 and len(calls[1][1]["input"])==1
+    assert author.post(f"/drops/{opted}/memory/suggest",json={}).json()=={"status":"suggested","category":"daily"}
+    assert author.post(f"/drops/{opted}/memory/suggest",json={}).json()["category"]=="daily" and len(calls)==3
+    assert owner.get(base+"/"+opted).json()["category"]=="uncategorized" # not applied automatically
+    assert author.post(f"/drops/{opted}/memory/topic",json={"category":"news"}).json()=={"category":"news"}
+    filtered=listener.post(base+"/search",json={"category":"news"}).json()
+    assert filtered["results"][0]["segment"]==opted and filtered["mode"]=="keyword"
+    assert author.post(f"/drops/{opted}/memory",json={"enabled":False}).json()=={"enabled":False}
+    assert author.post(f"/drops/{opted}/memory/topic",json={"category":"news"}).status_code==409
+    assert owner.get(base+"/"+opted).status_code==404
+    assert owner.post(base+"/search",json={"query":"tomatoes"}).json()["results"]==[]
+    with api.transaction(write=False) as q:
+        assert not q("select * from story_memory where drop_id=:d",d=opted)
+
+
+def test_memory_late_provider_result_withdrawal_revision_and_member_removal(monkeypatch):
+    import httpx
+    from backend import memory
+    owner,author=account(),account();s=station(owner);join(owner,s,author);base=f"/stations/{s}/memory"
+    drop=share_memory_fixture(author,s).json();second=share_memory_fixture(owner,s).json()
+    monkeypatch.setattr(worker,"KEY",None)
+    monkeypatch.setattr(worker,"captions",lambda e,d,pcm,lang:{"en-IN":"Childhood garden story" if d["id"]==drop else "Ordinary family memory"})
+    eid=owner.post(f"/stations/{s}/episodes").json();worker.produce(claim_fixture(eid))
+    with api.transaction(write=False) as q: old=q("select permission_id from story_memory where drop_id=:d",d=drop)[0]["permission_id"]
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    unit=[1.0]+[0.0]*767
+    def delayed(url,**kw):
+        assert author.post(f"/drops/{drop}/memory",json={"enabled":False}).is_success
+        assert author.post(f"/drops/{drop}/memory",json={"enabled":True}).is_success
+        return httpx.Response(200,json={"model":"embeddinggemma-2","data":[{"index":i,"embedding":unit} for i in range(len(kw["json"]["input"]))]})
+    monkeypatch.setattr(memory,"_post",delayed)
+    result=owner.post(base+"/search",json={"query":"childhood garden","semantic":True}).json()
+    assert drop not in [r["segment"] for r in result["results"]]
+    with api.transaction(write=False) as q:
+        row=q("select * from story_memory where drop_id=:d",d=drop)[0]
+        assert row["permission_id"]!=old and row["embedding"] is None
+        assert q("select embedding from story_memory where drop_id=:d",d=second)[0]["embedding"] is not None
+    assert author.post(f"/drops/{drop}/withdraw-consent",json={}).is_success
+    with api.transaction(write=False) as q:
+        assert not q("select * from story_memory where drop_id=:d",d=drop)
+        assert q("select embedding from story_memory where drop_id=:d",d=second)[0]["embedding"] is None
+    assert owner.get(base+"/"+second).status_code==404 # invalidated cassette not yet ready
+    assert author.post(f"/drops/{drop}/memory",json={"enabled":True}).status_code==409
+    worker.produce(claim_fixture(eid))
+    assert owner.get(base+"/"+second).is_success
+    assert owner.delete(f"/drops/{second}").is_success
+    with api.transaction(write=False) as q: assert not q("select * from story_memory where drop_id=:d",d=second)
+    # A new pending permission is removed when its author leaves.
+    pending=share_memory_fixture(author,s).json()
+    guest_id=author.get("/state").json()["id"]
+    assert owner.delete(f"/stations/{s}/members/{guest_id}").is_success
+    with api.transaction(write=False) as q: assert not q("select * from story_memory where drop_id=:d",d=pending)
+
+
+def test_memory_malformed_provider_fails_closed_and_low_confidence_is_uncategorized(monkeypatch):
+    import httpx
+    from backend import memory
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    actor=uuid4().hex
+    def malformed(url,**kw):
+        if url.endswith("embeddings"):
+            return httpx.Response(200,json={"model":"embeddinggemma-2","data":[{"index":0,"embedding":[0.0]*768},{"index":0,"embedding":[1.0]*768}]})
+        probs={k:1/len(memory.TOPICS) for k in memory.TOPICS}
+        return httpx.Response(200,json={"model":"sarvam-prism","answers":{"topic":{"type":"choice","choice":"daily","probabilities":probs}}})
+    monkeypatch.setattr(memory,"_post",malformed)
+    assert memory.embeddings(actor,"garden",["tomatoes"]) is None
+    assert memory.suggest(actor,"A short ambiguous story") == "uncategorized"
+    assert memory.vector([float('nan')]*768) is None
+    assert memory.vector([10**1000]*768) is None
+    assert memory.embeddings(actor,"q",["x"*4001]) is None

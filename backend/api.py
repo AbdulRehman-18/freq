@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import memory
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid,
@@ -47,7 +48,7 @@ db = create_engine(
 )
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_EPISODE_CLIPS = 24
 MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
@@ -103,6 +104,7 @@ additional_schema = {
     "object_staging": "audio text primary key, expires double precision",
     "upload_requests": "id text primary key, actor text, kind text, target text",
     "service_status": "name text primary key, updated double precision, status text",
+    "story_memory": "drop_id text primary key references drops(id) on delete cascade, permission_id text not null, category text not null default 'uncategorized', embedding_key text, embedding text, prism_key text, suggestion text",
 }
 indexes = [
     "create index if not exists member_person_idx on members(person,station)",
@@ -150,8 +152,11 @@ def init():
                 if q("select 1 from pg_roles where rolname=:role", role=role):
                     q(f"revoke all on schema freq from {role}")
                     q(f"revoke all on all tables in schema freq from {role}")
+            if q("select 1 from pg_roles where rolname='service_role'"):
+                q("revoke all on story_memory from service_role")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (3,:at) on conflict do nothing", at=time.time())
         if hosted:
             verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
@@ -445,7 +450,9 @@ def state(u=User):
             for person in s["members"]:
                 person["has_pending"]=bool(person["has_pending"])
             s["drops"] = q(
-                "select id,episode,created,consent from drops where station=:s and author=:u order by created desc",
+                """select d.id,d.episode,d.created,d.consent,case when m.drop_id is null then 0 else 1 end as memory_enabled,
+                    m.category as memory_category from drops d left join story_memory m on m.drop_id=d.id
+                    where d.station=:s and d.author=:u order by d.created desc""",
                 s=sid,
                 u=u,
             )
@@ -605,12 +612,15 @@ def remove(q, d):
     for r in q("delete from replies where source=:d returning audio", d=d["id"]):
         purge(q, r["audio"])
     purge(q, d["original"], d["audio"])
+    q("delete from story_memory where drop_id=:d",d=d["id"])
     q("delete from drops where id=:d", d=d["id"])
     if e := d["episode"]:
         invalidate_episode(q,e)
 
 
 def invalidate_episode(q,e):
+    # Rebuild invalidates all revision-bound derived data, never human labels.
+    q("update story_memory set embedding_key=null,embedding=null,prism_key=null,suggestion=null where drop_id in (select id from drops where episode=:e)",e=e)
     for row in q("select audio from episodes where id=:e", e=e):
         purge(q, row["audio"])
     if q("select id from drops where episode=:e", e=e):
@@ -654,6 +664,7 @@ def withdraw_consent(d: str, u=User):
         check(rows)
         row=rows[0]
         member(q,row["station"],u)
+        q("delete from story_memory where drop_id=:d",d=d)
         if row["consent"]:
             q("update drops set consent=0,captions='{}' where id=:d",d=d)
             if row["episode"]:
@@ -712,6 +723,7 @@ def upload(
     audio: UploadFile,
     request_id: Annotated[UUID, Form()],
     consent: bool = Form(False),
+    memory_opt_in: bool = Form(False),
     lang: str = Form("en-IN"),
     offset: float = Form(0, ge=0),
     s: str = "",
@@ -721,6 +733,7 @@ def upload(
     key = digest(u + str(request_id))
     kind, target = ("reply", d) if d else ("drop", s)
     check(math.isfinite(offset), "Invalid playback offset", 422)
+    check(not memory_opt_in or (not d and consent), "Memory Finder requires separate author consent and a station voice drop",422)
 
     def validate(q):
         if d:
@@ -813,6 +826,8 @@ def upload(
                     "insert into drops values (:k,:s,:u,:r,:f,:c,:l,'{}',null,:t)",
                     k=key,s=s,u=u,r=keys[0],f=keys[1],c=int(consent),l=lang,t=time.time(),
                 )
+            if not row and memory_opt_in:
+                q("insert into story_memory(drop_id,permission_id) values (:d,:p)",d=key,p=uid())
             promote(q,*keys)
     except Exception:
         # Unpublished objects are already durably staged and can always be
@@ -943,6 +958,191 @@ def retry_episode(e: str, u=User):
             # requests see queued/working/ready and cannot reset its lease.
             q("update episodes set status='queued',attempts=0,lease=0,revision=revision+1 where id=:e and status='failed'",e=e)
         return e
+
+
+class MemoryPermission(BaseModel):
+    enabled: bool
+
+
+class MemoryTopic(BaseModel):
+    category: str = Field(max_length=24)
+
+
+class MemoryQuery(BaseModel):
+    query: str = Field(default="",max_length=180)
+    semantic: bool = False
+    category: str | None = Field(default=None,max_length=24)
+
+
+def memory_rows(q,s,u,drop=None):
+    member(q,s,u)
+    rows=q("""select d.id,d.lang,d.captions,d.author,p.name,e.id as episode,e.day,e.revision,e.manifest,
+            m.permission_id,m.category,m.embedding_key,m.embedding,m.prism_key,m.suggestion
+        from story_memory m join drops d on d.id=m.drop_id join episodes e on e.id=d.episode and e.station=d.station
+        join profiles p on p.id=d.author join members a on a.station=d.station and a.person=d.author
+        where d.station=:s and d.consent=1 and e.status='ready' and (cast(:d as text) is null or d.id=:d)
+        order by e.day desc,d.created desc,d.id limit :n""",s=s,d=drop,n=memory.MAX_STORIES)
+    result=[]
+    for row in rows:
+        try:
+            # Match real source caption to the current ready manifest; never
+            # accept a generated host part or private reply as a document.
+            text=json.loads(row["captions"]).get(row["lang"])
+            part=next(p for p in json.loads(row["manifest"]) if p["id"]==row["id"] and p.get("author")==row["author"])
+            if not isinstance(text,str) or not text.strip() or part.get("captions",{}).get(row["lang"])!=text:
+                continue
+            start,end=float(part["start"]),float(part["end"])
+            if not (math.isfinite(start) and math.isfinite(end) and 0<=start<end):
+                continue
+        except (ValueError,TypeError,KeyError,AttributeError,StopIteration):
+            continue
+        full_caption=text.strip()
+        row["text"],row["start"],row["end"]=full_caption[:memory.MAX_CAPTION_CHARS],start,end
+        row["key"]=digest(json.dumps([row["episode"],row["revision"],row["lang"],full_caption],ensure_ascii=False))
+        result.append(row)
+    return result
+
+
+def same_memory(a,b):
+    return a["key"]==b["key"] and a["permission_id"]==b["permission_id"]
+
+
+def cached_vector(row):
+    if row["embedding_key"]!=memory.EMBEDDING_MODEL+":"+row["key"] or not row["embedding"]:
+        return None
+    try:
+        return memory.vector(json.loads(row["embedding"]))
+    except (ValueError,TypeError):
+        return None
+
+
+def memory_result(row):
+    # Bounded source text only. Never return the cache, permission ID or
+    # vendor response, nor expose a private reply or a generated host voice.
+    return {"segment":row["id"],"episode":row["episode"],"revision":row["revision"],"day":row["day"],
+            "name":row["name"],"start":row["start"],"end":row["end"],"category":row["category"],
+            "excerpt":row["text"][:240]}
+
+
+@app.post("/drops/{d}/memory")
+def memory_permission(d:str, data:MemoryPermission, u=User):
+    with transaction() as q:
+        rows=q("select station from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+        s=rows[0]["station"]
+        lock_station(q,s);member(q,s,u)
+        rows=q("select consent from drops where id=:d and author=:u and station=:s",d=d,u=u,s=s)
+        check(rows)
+        if not data.enabled:
+            q("delete from story_memory where drop_id=:d",d=d)
+            return {"enabled":False}
+        check(rows[0]["consent"]==1,"Caption consent must be enabled before Memory Finder",409)
+        q("insert into story_memory(drop_id,permission_id) values (:d,:p) on conflict do nothing",d=d,p=uid())
+        return {"enabled":True,"category":q("select category from story_memory where drop_id=:d",d=d)[0]["category"]}
+
+
+@app.post("/drops/{d}/memory/topic")
+def memory_topic(d:str,data:MemoryTopic,u=User):
+    check(data.category in memory.TOPICS,"Unknown story topic",422)
+    with transaction() as q:
+        rows=q("select station from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+        s=rows[0]["station"]
+        lock_station(q,s);member(q,s,u)
+        # Saving a category must never silently re-enable a permission revoked
+        # from another tab/device while the editor was open.
+        check(q("select 1 from story_memory m join drops d on d.id=m.drop_id where d.id=:d and d.author=:u and d.consent=1",d=d,u=u),"Memory permission changed. Re-open your recording.",409)
+        q("update story_memory set category=:c where drop_id=:d",c=data.category,d=d)
+        return {"category":data.category}
+
+
+@app.get("/stations/{s}/memory/{d}")
+def memory_open(s:str,d:str,u=User):
+    with transaction(write=False) as q:
+        rows=memory_rows(q,s,u,d)
+        check(rows,"This memory changed or is no longer shared",404)
+        return memory_result(rows[0])
+
+
+@app.post("/stations/{s}/memory/search")
+def memory_search(s:str, data:MemoryQuery,u=User):
+    query=data.query.strip()
+    check(data.category is None or data.category in memory.TOPICS,"Unknown story topic",422)
+    check(query or data.category,"Enter a memory or choose a topic",422)
+    with transaction(write=False) as q:
+        snapshot=memory_rows(q,s,u)
+    if data.category:
+        snapshot=[r for r in snapshot if r["category"]==data.category]
+    vectors={};query_vector=None;mode="keyword";reason=None
+    if data.semantic and query:
+        if not snapshot:
+            reason="No shared, opted-in captions are ready yet."
+        elif not memory.configured():
+            reason="Semantic search is unavailable. Showing keyword matches."
+        else:
+            missing=[]
+            for row in snapshot:
+                v=cached_vector(row)
+                if v is None: missing.append(row)
+                else: vectors[row["id"]]=v
+            # Explicit search gesture only, at most one bounded call. No query
+            # log/cache, no private reply, and no automatic credential retries.
+            output=memory.embeddings(u,query,[r["text"] for r in missing])
+            if output is None:
+                reason="Semantic search is busy or unavailable. Showing keyword matches."
+            else:
+                query_vector=output[0]
+                vectors.update({r["id"]:v for r,v in zip(missing,output[1:])})
+                mode="semantic"
+    # Revalidate every permission/revision after the potentially slow provider
+    # call. Station mutations serialize with this cache write; expired results
+    # cannot revive withdrawn/deleted/removed stories.
+    with transaction() as q:
+        lock_station(q,s)
+        current={r["id"]:r for r in memory_rows(q,s,u)}
+        matches=[]
+        for a in snapshot:
+            row=current.get(a["id"])
+            if not row or not same_memory(a,row) or (data.category and row["category"]!=data.category):
+                continue
+            keyword=memory.lexical(query,row["text"])
+            v=vectors.get(row["id"])
+            score=None
+            if query_vector is not None and v is not None:
+                if cached_vector(row) is None:
+                    q("update story_memory set embedding_key=:k,embedding=:v where drop_id=:d and permission_id=:p",
+                        k=memory.EMBEDDING_MODEL+":"+row["key"],v=json.dumps(v,separators=(",",":")),d=row["id"],p=row["permission_id"])
+                score=memory.similarity(query_vector,v)
+            if keyword>0 or (score is not None and score>=.30):
+                # Exact words first; semantic-only candidates remain ranked by
+                # meaning. Cosine scores are not probabilities or guarantees.
+                rank=max(keyword,score if score is not None else 0)
+                matches.append((rank,row["day"],memory_result(row)))
+        matches.sort(key=lambda item:(item[0],item[1]),reverse=True)
+        return {"mode":mode,"reason":reason,"searched":len(snapshot),"limit":memory.MAX_STORIES,
+                "results":[r[2] for r in matches[:memory.MAX_RESULTS]]}
+
+
+@app.post("/drops/{d}/memory/suggest")
+def memory_suggest(d:str,u=User):
+    with transaction(write=False) as q:
+        rows=q("select station from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+        s=rows[0]["station"]
+        eligible=memory_rows(q,s,u,d)
+        check(eligible,"Share and opt in a captioned, ready cassette recording first",409)
+        row=eligible[0]
+    key=memory.PRISM_MODEL+":"+row["key"]
+    answer=row["suggestion"] if row["prism_key"]==key and row["suggestion"] in memory.TOPICS else memory.suggest(u,row["text"])
+    with transaction() as q:
+        lock_station(q,s)
+        current=memory_rows(q,s,u,d)
+        check(current and current[0]["author"]==u and same_memory(row,current[0]),"Recording or permission changed. Try again.",409)
+        if answer is None:
+            return {"status":"unavailable","category":None}
+        q("update story_memory set prism_key=:k,suggestion=:c where drop_id=:d and permission_id=:p",k=key,c=answer,d=d,p=row["permission_id"])
+        # A suggestion is not a saved category. The author must choose Save topic.
+        return {"status":"uncertain" if answer=="uncategorized" else "suggested","category":answer}
 
 
 @app.get("/stations/{s}/episodes")

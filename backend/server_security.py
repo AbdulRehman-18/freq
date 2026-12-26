@@ -68,6 +68,14 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
             and has_table_privilege(cast(:role as name),c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')""",role=role)[0]["exposed"]
         if permitted or exposed:
             raise RuntimeError("Existing FREQ namespace grants direct API role access; review before deployment")
+    if "story_memory" in expected_tables:
+        grants=q("select has_table_privilege('service_role','freq.story_memory','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as exposed")
+        policies=q("select policyname from pg_catalog.pg_policies where schemaname='freq' and tablename='story_memory'")
+        columns=q("select column_name from information_schema.columns where table_schema='freq' and table_name='story_memory'")
+        constraints=q("select contype,confdeltype from pg_catalog.pg_constraint where conrelid='freq.story_memory'::regclass and (contype='p' or (contype='f' and confrelid='freq.drops'::regclass))")
+        if (grants[0]["exposed"] or policies or {r["column_name"] for r in columns}!={"drop_id","permission_id","category","embedding_key","embedding","prism_key","suggestion"}
+                or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)):
+            raise RuntimeError("Unexpected story memory schema or direct access; review before deployment")
 
 
 MAX_UPLOADS = 3

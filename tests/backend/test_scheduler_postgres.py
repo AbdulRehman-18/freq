@@ -134,3 +134,45 @@ def test_sql_wake_is_throttled_signed_and_idle_only(pg):
     with pytest.raises(Exception,match="configuration missing or invalid"):
         wake()
     assert pg.execute("select count(*) from net.requests").fetchone()==(2,)
+
+
+def test_private_memory_v3_migration_is_additive_idempotent_and_fail_closed(pg):
+    """Run real PostgreSQL migration in a separate disposable database."""
+    import psycopg
+    from psycopg.rows import dict_row
+    from backend.server_security import verify_existing_freq_schema
+    from uuid import uuid4
+    database="freq_memory_"+uuid4().hex[:12]
+    pg.execute("create database "+database)
+    try:
+        with psycopg.connect(host=pg.info.host,port=pg.info.port,user=pg.info.user,dbname=database,autocommit=True,row_factory=dict_row) as db:
+            db.execute("create schema freq")
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status"}
+            for name in sorted(expected):
+                fields="version integer primary key, applied double precision" if name=="schema_migrations" else "id text primary key"
+                db.execute(f"create table freq.{name} ({fields}); alter table freq.{name} enable row level security")
+            db.execute("revoke all on schema freq from public,anon,authenticated,service_role")
+            db.execute("revoke all on all tables in schema freq from public,anon,authenticated,service_role")
+            db.execute("insert into freq.schema_migrations values (1,0),(2,0); insert into freq.drops values ('existing-fictional-recording')")
+            sql=(ROOT/"scripts/sql/memory-v3.sql").read_text()
+            db.execute("create table freq.unexpected(id text); alter table freq.unexpected enable row level security")
+            with pytest.raises(psycopg.Error): db.execute(sql)
+            db.execute("rollback")
+            assert db.execute("select max(version) as v from freq.schema_migrations").fetchone()["v"]==2
+            assert db.execute("select to_regclass('freq.story_memory') as n").fetchone()["n"] is None
+            db.execute("drop table freq.unexpected")
+            db.execute(sql);db.execute(sql)
+            assert db.execute("select count(*) as n from freq.story_memory").fetchone()["n"]==0
+            assert db.execute("select count(*) as n from freq.drops").fetchone()["n"]==1
+            def q(query,**args):return db.execute(query.replace(":role","%(role)s"),args).fetchall()
+            verify_existing_freq_schema(q,expected|{"story_memory"},3)
+            db.execute("grant select on freq.story_memory to authenticated")
+            with pytest.raises(RuntimeError): verify_existing_freq_schema(q,expected|{"story_memory"},3)
+            with pytest.raises(psycopg.Error): db.execute(sql)
+            db.execute("rollback");db.execute("revoke select on freq.story_memory from authenticated")
+            verify_existing_freq_schema(q,expected|{"story_memory"},3)
+            db.execute("insert into freq.story_memory(drop_id,permission_id) values ('existing-fictional-recording','fixture')")
+            db.execute("delete from freq.drops where id='existing-fictional-recording'")
+            assert db.execute("select count(*) as n from freq.story_memory").fetchone()["n"]==0
+    finally:
+        pg.execute("drop database "+database)

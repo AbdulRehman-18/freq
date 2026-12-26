@@ -9,6 +9,7 @@ backend/*
 !backend/worker.py
 !backend/server_security.py
 !backend/language_support.py
+!backend/memory.py
 !shared/
 shared/*
 !shared/languages.json
