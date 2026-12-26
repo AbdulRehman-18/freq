@@ -1029,3 +1029,10 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 /* Stable private-reply nodes update in place, preserving the current listener's
    audio control and existing layout instead of rebuilding the open sheet. */
 .root .reply-live-list{display:flex;flex-direction:column;gap:12px;min-width:0}
+
+/* Author-only note editor: familiar existing sheet controls, no new dashboard. */
+.root .private-note-editor{box-sizing:border-box;width:100%;min-height:144px;resize:vertical;padding:12px;color:#f4efe6;background:#1a1816;border:1px solid #433b31;border-radius:12px;font:500 14px/1.55 Inter,system-ui,sans-serif;white-space:pre-wrap;outline-offset:2px}
+.root .private-note-editor:focus-visible{outline:2px solid #fd8b1d}
+.root .private-note-transcript{padding:10px 12px;border:1px solid #39342e;border-radius:10px;color:#a7a197;font-size:12px;line-height:1.55}
+.root .private-note-transcript p{white-space:pre-wrap;overflow-wrap:anywhere}
+.root .private-note-open{min-height:44px}

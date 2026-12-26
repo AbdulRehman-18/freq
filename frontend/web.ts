@@ -65,7 +65,7 @@ type Station = Person & {
   members: Person[];
   episodes: Episode[];
   pending: number;
-  drops: { id: string; created: number; episode: string; consent?: number; memory_enabled?:number; memory_category?:string|null }[];
+  drops: { id: string; created: number; episode: string; consent?: number; memory_enabled?:number; memory_category?:string|null; private_note_version?:string|null }[];
   links: { token: string; remaining: number; expires?:number }[];
   next_broadcast?:BroadcastSlot;
 };
@@ -126,7 +126,7 @@ async function api(
       method,cache:"no-store",
       headers:{"X-Freq":"1",Authorization:"Bearer "+token,...(body&&!multipart?{"Content-Type":"application/json"}:{})},
       body:multipart?body:JSON.stringify(body),
-      signal:AbortSignal.timeout(multipart?150000:path.startsWith("audio/")?60000:20000),
+      signal:AbortSignal.timeout(multipart?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")?60000:20000),
     });
   } catch(error) {
     const timedOut=error instanceof DOMException&&(error.name==="TimeoutError"||error.name==="AbortError");
@@ -327,6 +327,7 @@ function pauseActiveRecording() { stopActiveRecording?.(); }
 let cleanup: Run = () => {},
   revision = 0;
 let panelStateRefresh:((invalidated?:boolean)=>void)|undefined;
+let privateNoteId:string|undefined;
 const base = () => "stations/" + s!.id;
 const episodes = () => s?.episodes.filter((e) => e.status === "ready") || [];
 const current = () =>
@@ -1374,12 +1375,83 @@ function panel(title: string, back=false) {
       memoryBefore=next;
     };
   }
+  if (title === "Private note") {
+    const drop=s.drops.find(d=>d.id===privateNoteId);
+    if(!drop){say("This recording is no longer available.");item("Back to my recordings",()=>panel("My recordings"));return;}
+    const path="drops/"+drop.id+"/private-note",epoch=sessionEpoch,stationId=s.id;
+    let active=true,busy=false,loadedNote=false,version:string|null=null,savedText="",sourceConsent=drop.consent,observed=drop.private_note_version??null;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
+    say("Only you can read this note. It is never shared with your family or included in Memory Finder.");
+    const draft=el("textarea","","private-note-editor");draft.rows=6;draft.maxLength=4000;draft.placeholder="Write a little memory, or make an editable draft from this recording.";draft.spellcheck=true;
+    const permission=el("input");permission.type="checkbox";
+    const permissionField=field("Allow Sarvam Dictate to process this recording (up to 30 seconds) for this request only.",permission);permissionField.className="opt";
+    const status=el("p","Loading your private note…","memory-status");status.setAttribute("role","status");
+    const transcript=el("details","","private-note-transcript");transcript.hidden=true;
+    const raw=el("p");transcript.append(el("summary","Review raw transcript"),raw);
+    append(field("Your private note",draft),el("p","Dictate sends only this recording to Sarvam, not your note or private replies. Drafts are not saved automatically. Deleting the recording or withdrawing recording AI consent also clears its private note.","privacy-note"),permissionField,status,transcript);
+    const clearDraft=()=>{draft.value="";raw.textContent="";transcript.open=false;transcript.hidden=true;permission.checked=false;};
+    const setState=()=>{
+      draft.disabled=!loadedNote||busy;permission.disabled=!loadedNote||busy||aiConfigured===false;
+      generate.disabled=!loadedNote||busy||!permission.checked||aiConfigured===false;
+      save.disabled=!loadedNote||busy||!draft.value.trim()||draft.value.trim()===savedText;
+      erase.disabled=!loadedNote||busy||(version===null&&!draft.value);reload.disabled=busy;
+    };
+    const load=async()=>{
+      if(!current())return;busy=true;loadedNote=false;clearDraft();status.textContent="Loading your private note…";setState();
+      try{const result=await api(path);if(!current())return;
+        version=typeof result.version==="string"?result.version:null;observed=version;
+        savedText=typeof result.text==="string"?result.text:"";draft.value=savedText;loadedNote=true;
+        status.textContent=aiConfigured===false?"Dictate unavailable here. You can write and save a private note manually.":savedText?"Private note saved on your account.":"Write a note, or choose to create a Dictate draft.";
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Private note unavailable. Reload to retry.";}
+      finally{busy=false;if(current())setState();}
+    };
+    const generate=action("Draft with Dictate",async()=>{
+      if(!permission.checked||!loadedNote||busy)return;
+      if(draft.value.trim()!==savedText&&!confirm("Replace your unsaved draft with Dictate output? Your saved note will not change until you select Save."))return;
+      busy=true;permission.checked=false;status.textContent="Preparing your private Dictate draft…";setState();
+      try{const result=await api(path+"/dictate",{consent:true,version});if(!current())return;
+        version=typeof result.version==="string"?result.version:null;observed=version;
+        if((result.status==="ready"||result.status==="degraded")&&typeof result.text==="string"&&result.text.length<=4000){
+          draft.value=result.text;raw.textContent=typeof result.transcript==="string"?result.transcript:"";transcript.hidden=!raw.textContent;transcript.open=false;
+          status.textContent=result.status==="degraded"?"Dictate could not finish the text. Review and edit the raw transcript before saving.":"Draft ready. Review and edit it before saving; nothing has been saved yet.";
+        }else status.textContent=result.status==="empty"?"No speech found. You can write a note manually.":"Dictate unavailable. Your note is unchanged; write it manually or try again later.";
+        await refresh();
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Dictate unavailable. Your note is unchanged.";}
+      finally{busy=false;if(current())setState();}
+    },AudioLines,"secondary");
+    const save=action("Save private note",async()=>{
+      if(!current()||busy)return;busy=true;setState();
+      try{const result=await api(path,{version,text:draft.value.trim()});if(!current())return;
+        version=result.version;observed=version;savedText=result.text;draft.value=savedText;raw.textContent="";transcript.hidden=true;status.textContent="Private note saved. Only you can read it.";await refresh();message("Private note saved","success");
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Couldn't save the note.";}
+      finally{busy=false;if(current())setState();}
+    },Check,"primary");
+    const erase=action("Delete private note",async()=>{
+      if(!current()||busy||!confirm("Delete this private note and discard the draft? Earlier provider requests cannot be recalled."))return;busy=true;setState();
+      try{await api(path,{version},"DELETE");if(!current())return;version=observed=null;savedText="";clearDraft();status.textContent="Private note deleted.";await refresh();}
+      catch(error){if(current())status.textContent=error instanceof Error?error.message:"Couldn't delete the note.";}
+      finally{busy=false;if(current())setState();}
+    },Trash2,"secondary");
+    const reload=action("Reload private note",()=>load(),undefined,"secondary");
+    const controls=el("div","","memory-actions");controls.append(generate,save);const secondary=el("div","","memory-actions");secondary.append(erase,reload);append(controls,secondary);
+    permission.addEventListener("change",setState);draft.addEventListener("input",setState);
+    cleanup=()=>{active=false;clearDraft();savedText="";};
+    panelStateRefresh=()=>{
+      if(!current())return;const latest=s?.drops.find(d=>d.id===drop.id);
+      if(!latest){clearDraft();close(true);message("Recording no longer available");return;}
+      if(!busy&&loadedNote&&(latest.consent!==sourceConsent||(latest.private_note_version??null)!==observed)){
+        sourceConsent=latest.consent;clearDraft();savedText="";loadedNote=false;setState();status.textContent="The recording or note changed. Reload to continue.";
+      }
+    };
+    setState();void load();return;
+  }
   if (title === "My recordings") {
     item("My profile",()=>panel("Profile"),Users);
     if (!s.drops.length) say("No recordings yet.");
     for(const d of s.drops){
       const label=new Date(d.created*1000).toLocaleDateString()+" · "+(d.episode?"On tape":"Queued");
-      row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording and related replies? Downloaded copies cannot be recalled.",title));
+      row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording, its private note and related replies? Downloaded copies cannot be recalled.",title));
+      append(action("Private note",()=>{privateNoteId=d.id;panel("Private note");},AudioLines,"secondary private-note-open"));
       if(d.consent===1){
         const card=el("div","","memory-preference");
         card.append(el("strong",d.memory_enabled?"Shared in Memory Finder":"Not shared in Memory Finder"),el("p","Separate author permission for searchable captions and suggested topics. No private replies; you can stop sharing at any time.","privacy-note"));
@@ -1410,7 +1482,7 @@ function panel(title: string, back=false) {
         append(card);
       }
       if(d.consent===1)row(label+" · AI consent given","Withdraw AI consent",async()=>{
-        if(!confirm("Withdraw AI consent? Future AI processing stops. Generated captions, host narration and Memory Finder data are removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
+        if(!confirm("Withdraw AI consent? Future AI processing stops. Generated captions, host narration, Memory Finder data and the linked private note are removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
         await api("drops/"+d.id+"/withdraw-consent",{}, "POST");await refresh();panel(title);message("AI consent withdrawn","success");
       });
     }
@@ -2066,7 +2138,7 @@ function clearAccount(){
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
   lockedSignIn=false;finishClose(false);
-  data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
+  privateNoteId=undefined;data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
   if(setupDone)render();
   root.dataset.captions="false";button("cc").setAttribute("aria-pressed","false");
   connection(false);

@@ -933,3 +933,111 @@ def test_memory_malformed_provider_fails_closed_and_low_confidence_is_uncategori
     assert memory.vector([float('nan')]*768) is None
     assert memory.vector([10**1000]*768) is None
     assert memory.embeddings(actor,"q",["x"*4001]) is None
+
+
+def test_private_note_author_only_manual_save_edit_delete_and_no_shared_visibility(monkeypatch):
+    owner,author,outside=account(),account(),account();sid=station(owner);join(owner,sid,author)
+    d=send(author,f"/stations/{sid}/drops",ai=False).json();path=f"/drops/{d}/private-note"
+    assert author.get(path).json()=={"version":None,"text":""}
+    for listener in (owner,outside):
+        assert listener.get(path).status_code==403
+        assert listener.post(path,json={"text":"not mine","version":None}).status_code==403
+        assert listener.post(path+"/dictate",json={"consent":True,"version":None}).status_code==403
+    assert author.post(path,json={"text":"\u0000","version":None}).status_code==422
+    assert author.post(path,json={"text":"x"*4001,"version":None}).status_code==422
+    assert author.post(path,json={"text":"  ","version":None}).status_code==422
+    first=author.post(path,json={"text":"My private tomato memory <not HTML>","version":None}).json()
+    assert first["text"]=="My private tomato memory <not HTML>" and first["version"]
+    assert author.get(path).json()==first
+    assert author.post(path,json={"text":"stale edit","version":None}).status_code==409
+    for c in (owner,author):assert "My private tomato memory" not in c.get("/state").text
+    assert author.post(f"/stations/{sid}/memory/search",json={"query":"tomato"}).json()["results"]==[]
+    second=author.post(path,json={"text":"Reviewed private note","version":first["version"]}).json()
+    assert second["version"]!=first["version"]
+    assert author.request("DELETE",path,json={"version":first["version"]}).status_code==409
+    assert owner.request("DELETE",path,json={"version":second["version"]}).status_code==403
+    assert author.request("DELETE",path,json={"version":second["version"]}).json()=={"version":None,"text":""}
+    assert author.get(path).json()["text"]==""
+    assert author.post(path,json={"text":"A note tied to my recording","version":None}).is_success
+    assert author.delete(f"/drops/{d}").is_success
+    with api.transaction(write=False) as q:assert not q("select * from private_notes where drop_id=:d",d=d)
+
+
+def test_dictate_explicit_consent_exact_clip_transport_review_and_degraded_fallback(monkeypatch):
+    import httpx,io,wave,json
+    from backend import dictate
+    owner,author=account(),account();sid=station(owner);join(owner,sid,author)
+    d=send(author,f"/stations/{sid}/drops",ai=False).json();path=f"/drops/{d}/private-note"
+    assert author.post(path+"/dictate",json={"consent":False}).status_code==422
+    assert author.post(path+"/dictate",json={"consent":"true"}).status_code==422
+    monkeypatch.delenv("SARVAM_API_KEY",raising=False)
+    assert author.post(path+"/dictate",json={"consent":True}).json()=={"status":"unavailable","version":None}
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    calls=[];mode=["ready"]
+    def transport(url,**kw):
+        assert url=="https://api.sarvam.ai/v2/dictate" and kw["headers"]["api-subscription-key"]=="fixture-only-not-real"
+        assert not kw["follow_redirects"] and not kw["trust_env"] and "json" not in kw
+        fields=kw["data"];assert fields["language_code"]=="en-IN" and fields["model"]==dictate.MODEL and fields["mode"]=="codemix" and json.loads(fields["style"])=={"preset":"clean"}
+        file_name,encoded,mime=kw["files"]["file"];assert file_name=="recording.wav" and mime=="audio/wav"
+        with wave.open(io.BytesIO(encoded),"rb") as wav:assert wav.getframerate()==24000 and wav.getnchannels()==1 and 0<wav.getnframes()<=720000
+        calls.append(mode[0]);body={"model":dictate.MODEL,"text":"A finished garden note.","transcript":"um, a garden note","degraded":None}
+        if mode[0]=="degraded":body.update(text="Do not claim a polished result",degraded="finishing_timeout")
+        if mode[0]=="malformed":body.update(text=42)
+        if mode[0]=="failure":return httpx.Response(503)
+        return httpx.Response(200,json=body)
+    monkeypatch.setattr(dictate,"_post",transport)
+    result=author.post(path+"/dictate",json={"consent":True,"version":None}).json()
+    assert result["status"]=="ready" and result["text"]=="A finished garden note." and result["transcript"]=="um, a garden note" and result["version"]
+    # The response remains an unsaved draft; only the explicit save persists it.
+    assert author.get(path).json()=={"version":result["version"],"text":""}
+    with api.transaction(write=False) as q:
+        row=q("select * from private_notes where drop_id=:d",d=d)[0];assert row["note_text"]=="" and row["generation"] is None
+    saved=author.post(path,json={"version":result["version"],"text":"My edited garden note"}).json()
+    mode[0]="degraded";r=author.post(path+"/dictate",json={"consent":True,"version":saved["version"]}).json()
+    assert r["status"]=="degraded" and r["text"]==r["transcript"]=="um, a garden note"
+    assert author.get(path).json()==saved
+    mode[0]="malformed";assert author.post(path+"/dictate",json={"consent":True,"version":saved["version"]}).json()["status"]=="unavailable"
+    mode[0]="failure";assert author.post(path+"/dictate",json={"consent":True,"version":saved["version"]}).json()["status"]=="unavailable"
+    assert calls==["ready","degraded","malformed","failure"] # no retries
+    assert author.get(path).json()==saved
+    with api.transaction(write=False) as q:audio=q("select audio from drops where id=:d",d=d)[0]["audio"]
+    old_obj=api.obj;monkeypatch.setattr(api,"obj",lambda k,*a,**kw:b"\0"*(dictate.MAX_PCM+2) if k==audio else old_obj(k,*a,**kw))
+    assert author.post(path+"/dictate",json={"consent":True,"version":saved["version"]}).status_code==422 and len(calls)==4
+    monkeypatch.setattr(api,"obj",old_obj)
+    assert dictate.valid_pcm(b"\0"*dictate.MAX_PCM) and not dictate.valid_pcm(b"\0"*(dictate.MAX_PCM+2)) and not dictate.valid_pcm(b"\0"*4801)
+    # A reply ID is not an eligible recording, even if the reply is your own.
+    monkeypatch.setattr(worker,"KEY",None);eid=owner.post(f"/stations/{sid}/episodes").json();worker.produce(claim_fixture(eid))
+    reply=send(owner,f"/segments/{d}/replies").json();assert owner.post(f"/drops/{reply}/private-note/dictate",json={"consent":True}).status_code==403
+
+
+def test_dictate_late_result_discarded_after_version_revocation_and_member_removal(monkeypatch):
+    import httpx
+    from backend import dictate
+    owner,author=account(),account();sid=station(owner);join(owner,sid,author)
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    outcome={"model":dictate.MODEL,"text":"A private draft","transcript":"Private words","degraded":None}
+    # A concurrent request can't bypass the one generation lease; revocation
+    # of the note invalidates the first request before it can return text.
+    d=send(author,f"/stations/{sid}/drops",ai=True).json();path=f"/drops/{d}/private-note"
+    saved=author.post(path,json={"text":"Existing note"}).json();version=saved["version"]
+    def cancel_during_call(url,**kw):
+        assert author.post(path+"/dictate",json={"consent":True,"version":version}).status_code==409
+        assert author.request("DELETE",path,json={"version":version}).is_success
+        return httpx.Response(200,json=outcome)
+    monkeypatch.setattr(dictate,"_post",cancel_during_call)
+    r=author.post(path+"/dictate",json={"consent":True,"version":version});assert r.status_code==409 and "Private words" not in r.text
+    assert author.get(path).json()=={"version":None,"text":""}
+    def withdraw_during_call(url,**kw):
+        assert author.post(f"/drops/{d}/withdraw-consent",json={}).is_success
+        return httpx.Response(200,json=outcome)
+    monkeypatch.setattr(dictate,"_post",withdraw_during_call)
+    r=author.post(path+"/dictate",json={"consent":True});assert r.status_code==409 and "Private words" not in r.text
+    assert author.get(path).json()=={"version":None,"text":""}
+    other=send(author,f"/stations/{sid}/drops").json();path2=f"/drops/{other}/private-note"
+    guest=author.get("/state").json()["id"]
+    def remove_during_call(url,**kw):
+        assert owner.delete(f"/stations/{sid}/members/{guest}").is_success
+        return httpx.Response(200,json=outcome)
+    monkeypatch.setattr(dictate,"_post",remove_during_call)
+    r=author.post(path2+"/dictate",json={"consent":True});assert r.status_code==403 and "Private words" not in r.text
+    with api.transaction(write=False) as q:assert not q("select * from private_notes where drop_id=:d",d=other)

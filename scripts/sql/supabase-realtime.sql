@@ -1,5 +1,5 @@
 -- FREQ private realtime refresh signals (optional operator installation).
--- Requires the reviewed FREQ schema v3 and Supabase Realtime. This file does
+-- Requires the reviewed FREQ schema v3 or v4 and Supabase Realtime. This file does
 -- not add app tables, expose rows, alter Auth/Storage, or create scheduled pings.
 -- Use only in the dedicated FREQ project after reviewing existing policies.
 BEGIN;
@@ -15,7 +15,8 @@ BEGIN
     OR to_regprocedure('realtime.topic()') IS NULL THEN RAISE EXCEPTION 'Expected FREQ and Supabase Realtime are unavailable'; END IF;
   SELECT array_agg(c.relname::text),bool_and(c.relrowsecurity) INTO actual,rls FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='freq' AND c.relkind IN ('r','p');
   SELECT array_agg(version ORDER BY version) INTO versions FROM freq.schema_migrations;
-  IF NOT coalesce(rls,false) OR versions<>ARRAY[1,2,3] OR NOT coalesce(actual<@expected AND expected<@actual,false) THEN RAISE EXCEPTION 'Unexpected FREQ v3 manifest; stop'; END IF;
+  IF versions=ARRAY[1,2,3,4] THEN expected:=expected||ARRAY['private_notes']; ELSIF versions IS DISTINCT FROM ARRAY[1,2,3] THEN RAISE EXCEPTION 'Unexpected FREQ schema version; stop'; END IF;
+  IF NOT coalesce(rls,false) OR NOT coalesce(actual<@expected AND expected<@actual,false) THEN RAISE EXCEPTION 'Unexpected FREQ manifest; stop'; END IF;
   IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='realtime' AND c.relname='messages' AND c.relrowsecurity) THEN RAISE EXCEPTION 'Realtime messages RLS unavailable'; END IF;
   IF EXISTS(SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname='realtime' AND tablename='messages'
     AND roles && ARRAY['anon','authenticated','public']::name[] AND policyname NOT IN ('freq_refresh_read','freq_refresh_guard','freq_refresh_no_client_send')) THEN

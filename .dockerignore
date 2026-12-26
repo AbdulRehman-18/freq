@@ -10,6 +10,7 @@ backend/*
 !backend/server_security.py
 !backend/language_support.py
 !backend/memory.py
+!backend/dictate.py
 !shared/
 shared/*
 !shared/languages.json

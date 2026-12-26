@@ -14,7 +14,7 @@ if (os.getenv("FREQ_MOCK_MEMORY")!="1" or os.getenv("SARVAM_API_KEY")!="fixture-
 sys.path.insert(0,str(root))
 import httpx
 import uvicorn
-from backend import api, memory
+from backend import api, memory, dictate
 
 unit=[1.0]+[0.0]*767
 
@@ -35,4 +35,18 @@ def fake_post(url,**kw):
     return httpx.Response(200,json=response)
 
 memory._post=fake_post
+# Never allow a live Dictate request from the guarded synthetic API, even
+# when running an unrelated memory fixture test with a dummy provider key.
+def fake_dictate(url,**kw):
+    import io,wave,json
+    assert os.getenv("FREQ_MOCK_DICTATE")=="1" and url==dictate.ENDPOINT
+    assert kw["headers"]["api-subscription-key"]=="fixture-only-not-real"
+    assert not kw["follow_redirects"] and not kw["trust_env"]
+    assert kw["data"]["model"]==dictate.MODEL and kw["data"]["language_code"]=="en-IN"
+    assert json.loads(kw["data"]["style"])=={"preset":"clean"}
+    name,data,mime=kw["files"]["file"]
+    with wave.open(io.BytesIO(data),"rb") as f:assert f.getframerate()==24000 and f.getnframes()<=720000
+    print("fake-dictate: one bounded clip",flush=True)
+    return httpx.Response(200,json={"model":dictate.MODEL,"text":"A polished fictional garden note.","transcript":"um, a fictional garden note","degraded":None})
+dictate._post=fake_dictate
 uvicorn.run(api.app,host="127.0.0.1",port=4187,access_log=False,proxy_headers=False)

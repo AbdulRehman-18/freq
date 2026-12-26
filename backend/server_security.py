@@ -77,6 +77,15 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
                 or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)):
             raise RuntimeError("Unexpected story memory schema or direct access; review before deployment")
 
+    if "private_notes" in expected_tables:
+        grants=q("select has_table_privilege('service_role','freq.private_notes','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as exposed")
+        policies=q("select policyname from pg_catalog.pg_policies where schemaname='freq' and tablename='private_notes'")
+        columns=q("select column_name from information_schema.columns where table_schema='freq' and table_name='private_notes'")
+        constraints=q("select contype,confdeltype from pg_catalog.pg_constraint where conrelid='freq.private_notes'::regclass and (contype='p' or (contype='f' and confrelid='freq.drops'::regclass))")
+        if (grants[0]["exposed"] or policies or {r["column_name"] for r in columns}!={"drop_id","version","note_text","generation","generation_until"}
+                or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)):
+            raise RuntimeError("Unexpected private note schema or direct access; review before deployment")
+
 
 def realtime_ready(q):
     """Read-only capability probe; unavailable/extra policies fail closed.

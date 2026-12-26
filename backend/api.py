@@ -17,11 +17,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import memory
+from . import memory, dictate
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid, realtime_ready,
@@ -48,7 +48,7 @@ db = create_engine(
 )
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_EPISODE_CLIPS = 24
 MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
@@ -105,6 +105,7 @@ additional_schema = {
     "upload_requests": "id text primary key, actor text, kind text, target text",
     "service_status": "name text primary key, updated double precision, status text",
     "story_memory": "drop_id text primary key references drops(id) on delete cascade, permission_id text not null, category text not null default 'uncategorized', embedding_key text, embedding text, prism_key text, suggestion text",
+    "private_notes": "drop_id text primary key references drops(id) on delete cascade, version text not null, note_text text not null default '', generation text, generation_until double precision not null default 0",
 }
 indexes = [
     "create index if not exists member_person_idx on members(person,station)",
@@ -154,9 +155,11 @@ def init():
                     q(f"revoke all on all tables in schema freq from {role}")
             if q("select 1 from pg_roles where rolname='service_role'"):
                 q("revoke all on story_memory from service_role")
+                q("revoke all on private_notes from service_role")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (3,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (4,:at) on conflict do nothing", at=time.time())
         if hosted:
             verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
@@ -451,7 +454,8 @@ def state(u=User):
                 person["has_pending"]=bool(person["has_pending"])
             s["drops"] = q(
                 """select d.id,d.episode,d.created,d.consent,case when m.drop_id is null then 0 else 1 end as memory_enabled,
-                    m.category as memory_category from drops d left join story_memory m on m.drop_id=d.id
+                    m.category as memory_category,n.version as private_note_version
+                    from drops d left join story_memory m on m.drop_id=d.id left join private_notes n on n.drop_id=d.id
                     where d.station=:s and d.author=:u order by d.created desc""",
                 s=sid,
                 u=u,
@@ -613,6 +617,7 @@ def remove(q, d):
         purge(q, r["audio"])
     purge(q, d["original"], d["audio"])
     q("delete from story_memory where drop_id=:d",d=d["id"])
+    q("delete from private_notes where drop_id=:d",d=d["id"])
     q("delete from drops where id=:d", d=d["id"])
     if e := d["episode"]:
         invalidate_episode(q,e)
@@ -665,6 +670,8 @@ def withdraw_consent(d: str, u=User):
         row=rows[0]
         member(q,row["station"],u)
         q("delete from story_memory where drop_id=:d",d=d)
+        # Explicit withdrawal clears notes and invalidates any late Dictate draft.
+        q("delete from private_notes where drop_id=:d",d=d)
         if row["consent"]:
             q("update drops set consent=0,captions='{}' where id=:d",d=d)
             if row["episode"]:
@@ -1143,6 +1150,103 @@ def memory_suggest(d:str,u=User):
         q("update story_memory set prism_key=:k,suggestion=:c where drop_id=:d and permission_id=:p",k=key,c=answer,d=d,p=row["permission_id"])
         # A suggestion is not a saved category. The author must choose Save topic.
         return {"status":"uncertain" if answer=="uncategorized" else "suggested","category":answer}
+
+
+# Private notes: author-only separate storage and explicit per-request Dictate.
+# Never part of station episode manifests, Memory Finder or private replies.
+class NoteVersion(BaseModel):
+    version: str | None = Field(default=None,max_length=64)
+
+
+class SavePrivateNote(NoteVersion):
+    text: str = Field(max_length=dictate.MAX_NOTE)
+
+
+class GeneratePrivateNote(NoteVersion):
+    consent: StrictBool
+
+
+def note_source(q,d,u,write=False):
+    rows=q("select id,station,author,audio,lang,consent from drops where id=:d and author=:u",d=d,u=u)
+    check(rows)
+    if write:
+        lock_station(q,rows[0]["station"])
+        rows=q("select id,station,author,audio,lang,consent from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+    member(q,rows[0]["station"],u)
+    return rows[0]
+
+
+def note_row(q,d):
+    rows=q("select version,note_text,generation,generation_until from private_notes where drop_id=:d",d=d)
+    return rows[0] if rows else None
+
+
+def note_version(row):
+    return row["version"] if row else None
+
+
+def verify_note_version(row,expected):
+    check(note_version(row)==expected,"Private note changed. Reopen it before editing.",409)
+
+
+@app.get("/drops/{d}/private-note")
+def private_note(d:str,u=User):
+    with transaction(write=False) as q:
+        note_source(q,d,u)
+        row=note_row(q,d)
+        return {"version":note_version(row),"text":row["note_text"] if row else ""}
+
+
+@app.post("/drops/{d}/private-note")
+def save_private_note(d:str,data:SavePrivateNote,u=User):
+    value=dictate.clean_text(data.text)
+    check(value,"Enter a private note of up to 4,000 characters",422)
+    version=uid()
+    with transaction() as q:
+        note_source(q,d,u,True);verify_note_version(note_row(q,d),data.version)
+        q("""insert into private_notes(drop_id,version,note_text,generation,generation_until)
+             values (:d,:v,:t,null,0) on conflict(drop_id) do update set
+             version=excluded.version,note_text=excluded.note_text,generation=null,generation_until=0""",d=d,v=version,t=value)
+    return {"version":version,"text":value}
+
+
+@app.delete("/drops/{d}/private-note")
+def delete_private_note(d:str,data:NoteVersion,u=User):
+    with transaction() as q:
+        note_source(q,d,u,True);verify_note_version(note_row(q,d),data.version)
+        q("delete from private_notes where drop_id=:d",d=d)
+    return {"version":None,"text":""}
+
+
+@app.post("/drops/{d}/private-note/dictate")
+def dictate_private_note(d:str,data:GeneratePrivateNote,u=User):
+    check(data.consent is True,"Explicit permission to send this recording to Sarvam Dictate is required",422)
+    with transaction(write=False) as q:
+        source=note_source(q,d,u);row=note_row(q,d);verify_note_version(row,data.version)
+        check(not row or not row["generation"] or row["generation_until"]<=time.time(),"A Dictate draft is already being prepared",409)
+    if not dictate.configured():return {"status":"unavailable","version":data.version}
+    # Existing private normalized 24kHz mono PCM, not a public URL or the
+    # original upload. The clip endpoint accepts at most 30 seconds.
+    try:pcm=obj(source["audio"])
+    except (httpx.HTTPError,OSError,ValueError):raise HTTPException(409,"Recording unavailable. You can still write a note.") from None
+    check(dictate.valid_pcm(pcm),"Dictate supports recordings up to 30 seconds. You can write a note manually.",422)
+    generation,version=uid(),data.version or uid()
+    with transaction() as q:
+        current=note_source(q,d,u,True);check(current==source,"Recording permission changed",409)
+        row=note_row(q,d);verify_note_version(row,data.version)
+        check(not row or not row["generation"] or row["generation_until"]<=time.time(),"A Dictate draft is already being prepared",409)
+        q("""insert into private_notes(drop_id,version,note_text,generation,generation_until)
+             values (:d,:v,'',:g,:t) on conflict(drop_id) do update set
+             generation=excluded.generation,generation_until=excluded.generation_until""",d=d,v=version,g=generation,t=time.time()+45)
+    # No remote call within DB transaction, no retries. Revocation during the
+    # request cannot recall submitted bytes but must discard its late output.
+    result=dictate.generate(u,pcm,source["lang"])
+    with transaction() as q:
+        current=note_source(q,d,u,True);row=note_row(q,d)
+        check(current==source and row and row["version"]==version and row["generation"]==generation,"Recording or private note permission changed. Draft discarded.",409)
+        q("update private_notes set generation=null,generation_until=0 where drop_id=:d and generation=:g",d=d,g=generation)
+    return {**result,"version":version}
 
 
 @app.get("/stations/{s}/episodes")
