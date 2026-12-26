@@ -202,7 +202,7 @@ def test_configuration_and_request_boundary():
     assert storage_headers("sb_secret_dummy") == {"apikey":"sb_secret_dummy"}
     assert storage_headers("old.jwt.key")["Authorization"] == "Bearer old.jwt.key"
     c = account()
-    assert c.get("/config").json() == {"mode":"demo","url":"","key":"","ai_configured":False}
+    assert c.get("/config").json() == {"mode":"demo","url":"","key":"","ai_configured":False,"realtime_configured":False}
     assert c.get("/state",headers={"host":"evil.invalid"}).status_code == 403
     assert c.post("/profile",headers={"Origin":"https://evil.invalid"},data={"name":"A"}).status_code == 403
     assert c.post("/profile",headers={"x-freq":""},data={"name":"A"}).status_code == 403
@@ -316,7 +316,7 @@ def test_hosted_auth_and_private_storage_contract(monkeypatch):
     state=c.get("/state").json()
     assert state["id"]==identity and state["stations"]==[]
     assert observed[-1][1]=={"apikey":"sb_publishable_dummy","Authorization":"Bearer allowed-jwt"}
-    assert c.get("/config").json()=={"mode":"hosted","url":"https://example.invalid","key":"sb_publishable_dummy","ai_configured":False}
+    assert c.get("/config").json()=={"mode":"hosted","url":"https://example.invalid","key":"sb_publishable_dummy","ai_configured":False,"realtime_configured":False}
     api.verify_private_bucket()
     identifier=uuid4().hex
     api.obj(identifier,"POST",b"fixture")

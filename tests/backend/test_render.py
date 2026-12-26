@@ -51,6 +51,12 @@ def test_hosted_settings_never_fallback_or_inherit_old_key():
             launcher.settings(RENDER, bad)
 
 
+def test_realtime_csp_allows_only_the_configured_secure_project_socket():
+    hosted=hosted_config(launcher.settings(RENDER,FAKE))
+    assert RequestGuard(None,hosted).headers["content-security-policy"].split("connect-src ")[1].split(";")[0] == f"'self' https://{REF}.supabase.co wss://{REF}.supabase.co"
+    assert RequestGuard(None).headers["content-security-policy"].split("connect-src ")[1].split(";")[0] == "'self'"
+
+
 def test_scheduler_key_is_optional_runtime_only_and_format_checked():
     name="FREQ_SCHEDULER_SECRET"
     dummy="ab"*32

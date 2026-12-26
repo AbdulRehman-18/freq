@@ -176,3 +176,121 @@ def test_private_memory_v3_migration_is_additive_idempotent_and_fail_closed(pg):
             assert db.execute("select count(*) as n from freq.story_memory").fetchone()["n"]==0
     finally:
         pg.execute("drop database "+database)
+
+
+def test_private_realtime_routes_only_committed_opaque_user_refreshes(pg):
+    """Real disposable PostgreSQL RLS and triggers, inert realtime.send stub."""
+    import psycopg
+    from psycopg.rows import dict_row
+    from backend.server_security import realtime_ready
+    from uuid import uuid4
+    dbname="freq_realtime_"+uuid4().hex[:12]
+    A="a3409651-17b3-4578-8f71-394e5c4f7b30";B="b3409651-17b3-4578-8f71-394e5c4f7b30";C="c3409651-17b3-4578-8f71-394e5c4f7b30"
+    pg.execute("create database "+dbname)
+    try:
+        with psycopg.connect(host=pg.info.host,port=pg.info.port,user=pg.info.user,dbname=dbname,autocommit=True,row_factory=dict_row) as db:
+            db.execute("""
+                create schema freq; create schema auth; create schema realtime;
+                create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+                create function realtime.topic() returns text language sql stable as $$select current_setting('realtime.topic',true)$$;
+                create table realtime.messages(id bigserial primary key, topic text, extension text, event text, payload jsonb, private boolean);
+                alter table realtime.messages enable row level security;
+                grant usage on schema auth,realtime to anon,authenticated;
+                grant select,insert on realtime.messages to anon,authenticated;
+                grant usage on sequence realtime.messages_id_seq to anon,authenticated;
+                create function realtime.send(payload jsonb,event text,topic text,private boolean) returns void language plpgsql as $$
+                begin
+                 if current_setting('fixture.signal_failure',true)='1' then raise exception 'Synthetic failure';end if;
+                 insert into realtime.messages(topic,extension,event,payload,private) values($3,'broadcast',$2,$1,$4);
+                end$$;
+                create table freq.profiles(id text primary key,name text);
+                create table freq.stations(id text primary key,owner text,name text,freq text,zone text,alarm text,lang text);
+                create table freq.members(station text,person text,primary key(station,person));
+                create table freq.invites(token text primary key,station text,remaining integer,expires bigint);
+                create table freq.drops(id text primary key,station text,author text,episode text,consent integer,captions text);
+                create table freq.episodes(id text primary key,station text,status text,revision integer,calls integer,sent integer);
+                create table freq.replies(id text primary key,sender text,recipient text,source text,audio text);
+                create table freq.story_memory(drop_id text primary key,category text,embedding text);
+                create table freq.schema_migrations(version integer primary key,applied double precision);
+                insert into freq.schema_migrations values (1,0),(2,0),(3,0);
+            """)
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status","story_memory"}
+            for name in sorted(expected):
+                if name in {"garbage","object_staging","upload_requests","service_status"}:db.execute(f"create table freq.{name}(id text primary key)")
+                db.execute(f"alter table freq.{name} enable row level security")
+            db.execute("revoke all on schema freq from public,anon,authenticated,service_role; revoke all on all tables in schema freq from public,anon,authenticated,service_role")
+            for person in (A,B,C):db.execute("insert into freq.profiles values (%s,'Fictional')",(person,))
+            db.execute("insert into freq.stations values ('s',%s,'Fixture Family','98.3','UTC','20:00','en-IN'),('other',%s,'Other','101.1','UTC','20:00','en-IN')",(A,C))
+            db.execute("insert into freq.members values ('s',%s),('s',%s),('other',%s)",(A,B,C))
+            db.execute("insert into freq.drops values ('d','s',%s,'e',1,'private caption never broadcast')",(A,))
+            db.execute("insert into freq.episodes values ('e','s','ready',1,0,0)")
+            def q(sql,**args):return db.execute(sql,args or None).fetchall()
+            assert not realtime_ready(q)
+            script=(ROOT/"scripts/sql/supabase-realtime.sql").read_text()
+            db.execute("create policy broad_fixture on realtime.messages for select to authenticated using(true)")
+            with pytest.raises(psycopg.Error):db.execute(script)
+            db.execute("rollback;drop policy broad_fixture on realtime.messages")
+            db.execute(script);db.execute(script)
+            assert realtime_ready(q)
+            assert not db.execute("select * from realtime.messages").fetchall()
+            def events():
+                rows=db.execute("select topic,event,payload,private from realtime.messages order by id").fetchall()
+                assert all(r["event"]=="refresh" and r["payload"]=={"type":"refresh"} and r["private"] is True for r in rows)
+                return [r["topic"] for r in rows]
+            def clear():db.execute("truncate realtime.messages")
+            def topics(*people):return sorted("freq:user:"+p for p in people)
+            with db.transaction():
+                db.execute("update freq.stations set name='Changed' where id='s'")
+                db.execute("update freq.episodes set status='working',revision=2 where id='e'")
+                db.execute("update freq.episodes set status='ready' where id='e'")
+            assert sorted(events())==topics(A,B) # exactly once per user/transaction, no outsider
+            clear();db.execute("update freq.episodes set calls=10,sent=2 where id='e'");assert events()==[]
+            db.execute("update freq.drops set captions='changed private caption' where id='d'");assert events()==[]
+            db.execute("insert into freq.replies values ('r',%s,%s,'d','PRIVATE-OBJECT-KEY')",(A,B));assert events()==topics(B)
+            clear();db.execute("delete from freq.replies where id='r'");assert events()==topics(B)
+            clear();db.execute("insert into freq.invites values ('secret-digest','s',5,99)");assert events()==topics(A)
+            clear();db.execute("insert into freq.story_memory values ('d','uncategorized','private embedding')");assert sorted(events())==topics(A,B)
+            clear();db.execute("update freq.story_memory set embedding='new cache' where drop_id='d'");assert events()==[]
+            db.execute("update freq.story_memory set category='memories' where drop_id='d'");assert sorted(events())==topics(A,B)
+            clear()
+            with pytest.raises(RuntimeError):
+                with db.transaction():
+                    db.execute("update freq.stations set name='Rolled back' where id='s'")
+                    raise RuntimeError("fixture rollback")
+            assert events()==[]
+            with db.transaction():
+                db.execute("select set_config('fixture.signal_failure','1',true)")
+                db.execute("update freq.stations set name='Safe even without signal' where id='s'")
+            assert events()==[] and db.execute("select name from freq.stations where id='s'").fetchone()["name"]=="Safe even without signal"
+            db.execute("delete from freq.members where station='s' and person=%s",(B,));assert sorted(events())==topics(A,B)
+            clear();db.execute("update freq.stations set name='Only current member' where id='s'");assert events()==topics(A)
+            # Bounded global fan-out across different trigger targets, not merely one station.
+            clear()
+            with db.transaction():
+                for i in range(140):
+                    db.execute("select freq.realtime_refresh_user(%s)",(str(uuid4()),))
+            assert len(events())==128 and len(set(events()))==128
+            clear();db.execute("update freq.stations set name='Other changes' where id='other'");assert events()==topics(C)
+            db.execute("update freq.stations set name='Owner changes' where id='s'");assert sorted(events())==topics(A,C)
+            def read_as(person,topic):
+                with db.transaction():
+                    db.execute("set local role authenticated")
+                    db.execute("select set_config('request.jwt.claim.sub',%s,true),set_config('realtime.topic',%s,true)",(person,topic))
+                    return [r["topic"] for r in db.execute("select topic from realtime.messages order by id").fetchall()]
+            assert read_as(A,"freq:user:"+A)==topics(A)
+            assert read_as(B,"freq:user:"+A)==[] and read_as(C,"freq:user:"+A)==[]
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                with db.transaction():
+                    db.execute("set local role authenticated")
+                    db.execute("select set_config('request.jwt.claim.sub',%s,true),set_config('realtime.topic',%s,true)",(A,"freq:user:"+A))
+                    db.execute("insert into realtime.messages(topic,extension,event,payload,private) values (%s,'broadcast','refresh','{}',true)",("freq:user:"+A,))
+            db.execute("create policy broad_fixture on realtime.messages for select to authenticated using(true)")
+            assert not realtime_ready(q) # capability fails closed even with unexpected policy
+            assert read_as(B,"freq:user:"+A)==[] # restrictive guard still prevents cross-user read
+            db.execute("drop policy broad_fixture on realtime.messages")
+            assert realtime_ready(q)
+            for role in ("anon","authenticated","service_role"):
+                assert not db.execute("select has_function_privilege(%s,'freq.realtime_refresh_user(text)','EXECUTE') as yes",(role,)).fetchone()["yes"]
+            db.execute("alter table freq.members disable trigger freq_refresh_members");assert not realtime_ready(q)
+    finally:
+        pg.execute("drop database "+dbname)

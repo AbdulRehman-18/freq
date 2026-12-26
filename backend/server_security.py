@@ -78,6 +78,37 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
             raise RuntimeError("Unexpected story memory schema or direct access; review before deployment")
 
 
+def realtime_ready(q):
+    """Read-only capability probe; unavailable/extra policies fail closed.
+
+    The optional SQL script owns these three scoped policies and eight triggers.
+    No FREQ table joins the public realtime publication and no direct grant is
+    required. REST remains the data authority if a signal is missed.
+    """
+    flags=q("""select exists(select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='realtime' and c.relname='messages' and c.relrowsecurity) as rls,
+      to_regprocedure('realtime.send(jsonb,text,text,boolean)') is not null as sender,
+      to_regprocedure('realtime.topic()') is not null as topic,
+      to_regprocedure('freq.realtime_refresh_change()') is not null as handler""")[0]
+    if not all(flags.values()): return False
+    policies=q("""select policyname,cmd,roles,permissive,qual,with_check from pg_catalog.pg_policies
+      where schemaname='realtime' and tablename='messages' and roles && ARRAY['anon','authenticated','public']::name[]""")
+    expected={"freq_refresh_read":("SELECT",{"authenticated"},"PERMISSIVE"),"freq_refresh_guard":("SELECT",{"public"},"RESTRICTIVE"),"freq_refresh_no_client_send":("INSERT",{"public"},"RESTRICTIVE")}
+    if len(policies)!=len(expected):return False
+    for row in policies:
+        if expected.get(row["policyname"])!=(row["cmd"],set(row["roles"]),row["permissive"]):return False
+        clause=row["with_check"] if row["cmd"]=="INSERT" else row["qual"]
+        if not clause or "freq:user:" not in clause or "realtime.topic()" not in clause:return False
+        if row["cmd"]=="SELECT" and ("auth.uid()" not in clause or "broadcast" not in clause):return False
+    triggers=q("""select t.tgname as name,t.tgenabled as enabled,c.relname as table_name
+      from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid=t.tgrelid
+      join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='freq' and t.tgname like 'freq_refresh_%' and not t.tgisinternal
+      and t.tgfoid=to_regprocedure('freq.realtime_refresh_change()')""")
+    names={"freq_refresh_members":"members","freq_refresh_stations":"stations","freq_refresh_drops":"drops","freq_refresh_episodes":"episodes","freq_refresh_replies":"replies","freq_refresh_invites":"invites","freq_refresh_profiles":"profiles","freq_refresh_memory":"story_memory"}
+    return len(triggers)==len(names) and all(names.get(r["name"])==r["table_name"] and r["enabled"] in ("O","A") for r in triggers)
+
+
 MAX_UPLOADS = 3
 
 
@@ -204,7 +235,7 @@ class RequestGuard:
         # Include the complete ASGI send, not only route processing: audio
         # responses may be 24 MB, and a slow client can retain the buffer.
         self.media = threading.BoundedSemaphore(1) if low_resource else None
-        connect = "'self'" + (" " + hosted.url if hosted else "")
+        connect = "'self'" + (" " + hosted.url + " wss://" + urlsplit(hosted.url).netloc if hosted else "")
         self.headers = {
             "referrer-policy": "no-referrer",
             "x-frame-options": "DENY",

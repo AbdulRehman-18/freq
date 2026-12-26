@@ -5,7 +5,7 @@
     "dev": "sh dev.sh",
     "test": "playwright test",
     "typecheck": "tsc --noEmit",
-    "test:unit": "bun run tests/unit/radio-controls.check.mjs",
+    "test:unit": "bun run tests/unit/radio-controls.check.mjs && bun run tests/unit/private-updates.check.mjs",
     "test:backend": ".venv/bin/python -m pytest -q"
   },
   "dependencies": {

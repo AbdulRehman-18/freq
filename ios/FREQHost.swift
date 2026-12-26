@@ -137,6 +137,12 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
     }
     #endif
+    func notifyPrivateLifecycle(active:Bool) {
+        guard let web, origin.allows(web.url) else { return }
+        // Fixed lifecycle signals, never a token or general native bridge.
+        let event=active ? "freq-host-active" : "freq-host-background"
+        web.evaluateJavaScript("window.dispatchEvent(new Event('\(event)'))",completionHandler:nil)
+    }
     func suspendPrivateMedia() {
         guard let web, origin.allows(web.url) else { return }
         // Fixed lifecycle event only, never a general native bridge. Do not
@@ -196,7 +202,11 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
         DispatchQueue.main.async{[weak self] in (self?.window?.rootViewController as? RadioController)?.suspendPrivateMedia()}
     }
     func applicationDidEnterBackground(_ application:UIApplication) {
-        (window?.rootViewController as? RadioController)?.suspendPrivateMedia()
+        let controller=window?.rootViewController as? RadioController
+        controller?.suspendPrivateMedia();controller?.notifyPrivateLifecycle(active:false)
+    }
+    func applicationDidBecomeActive(_ application:UIApplication) {
+        (window?.rootViewController as? RadioController)?.notifyPrivateLifecycle(active:true)
     }
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool{
         let window=UIWindow(frame:UIScreen.main.bounds)

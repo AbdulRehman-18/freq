@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import {privateTopic,isRefreshSignal,RefreshQueue} from "../../frontend/private-updates.ts";
+assert.equal(privateTopic("a3409651-17b3-4578-8f71-394e5c4f7b30"),"freq:user:a3409651-17b3-4578-8f71-394e5c4f7b30");
+for(const bad of ["public:station","", "../../other", "freq:user:a3409651-17b3-4578-8f71-394e5c4f7b30"])assert.equal(privateTopic(bad),undefined);
+assert.equal(isRefreshSignal({type:"refresh"}),true);
+for(const bad of [null,"refresh",{type:"refresh",station:"secret"},{type:"other"},["refresh"],Object.create({type:"refresh"})])assert.equal(isRefreshSignal(bad),false);
+console.log("PASS opaque per-user topic and exact metadata-only payload");
+let time=0,seq=0,active=true,interval=6500;const tasks=new Map(),reads=[],releases=[];
+const clock={now:()=>time,set:(fn,ms)=>{const id=++seq;tasks.set(id,{fn,due:time+ms});return id;},clear:id=>tasks.delete(id)};
+const drain=async()=>{await Promise.resolve();await Promise.resolve();};
+async function advance(ms){const end=time+ms;while(true){const next=[...tasks.entries()].sort((a,b)=>a[1].due-b[1].due)[0];if(!next||next[1].due>end)break;time=next[1].due;tasks.delete(next[0]);next[1].fn();await drain();}time=end;await drain();}
+const queue=new RefreshQueue(clock,()=>active,invalidated=>new Promise(resolve=>{reads.push(invalidated);releases.push(resolve);}),()=>interval);
+queue.request();queue.request(true);queue.request(true);await advance(179);assert.deepEqual(reads,[]);await advance(1);assert.deepEqual(reads,[true]);
+queue.request(true);queue.request(true);await advance(1200);assert.deepEqual(reads,[true]);releases.shift()();await drain();await advance(180);assert.deepEqual(reads,[true,true]);
+releases.shift()();await drain();await advance(6499);assert.equal(reads.length,2);await advance(1);assert.deepEqual(reads,[true,true,false]);
+console.log("PASS burst coalescing, one in-flight read and catch-up during read");
+queue.stop();active=false;queue.request(true);releases.shift()();await drain();await advance(100000);assert.equal(reads.length,3);assert.equal(tasks.size,0);
+active=true;interval=45000;queue.request(true);await advance(180);assert.deepEqual(reads,[true,true,false,true]);releases.shift()();await drain();await advance(44999);assert.equal(reads.length,4);await advance(1);assert.equal(reads.length,5);
+queue.stop();releases.shift()();await drain();assert.equal(tasks.size,0);
+console.log("PASS background/logout cancels timers and late completions, foreground and live reconciliation resume safely");
+console.log("3 private-update checks passed");

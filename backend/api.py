@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import memory
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
-    is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid,
+    is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid, realtime_ready,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1200,7 +1200,13 @@ def media(key: str, u=User):
 
 @app.get("/config")
 def config():
-    return {"mode":"hosted" if hosted else "demo","url":url,"key":public_key,"ai_configured":bool(os.getenv("SARVAM_API_KEY"))}
+    live=False
+    if hosted:
+        try:
+            with transaction(write=False) as q:live=realtime_ready(q)
+        except (SQLAlchemyError,KeyError,TypeError,IndexError,ValueError):
+            live=False
+    return {"mode":"hosted" if hosted else "demo","url":url,"key":public_key,"ai_configured":bool(os.getenv("SARVAM_API_KEY")),"realtime_configured":live}
 
 
 dist = Path(os.getenv("DIST_DIR", str(PROJECT_ROOT / "dist")))

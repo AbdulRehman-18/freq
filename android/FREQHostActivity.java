@@ -277,6 +277,12 @@ public final class FREQHostActivity extends Activity {
             if(foreground)grantMic();else grantOnResume=true;
         }else denyMic();
     }
+    private void notifyPrivateLifecycle(boolean active){
+        if(web!=null&&origin!=null&&origin.permits(web.getUrl())){
+            String event=active?"freq-host-active":"freq-host-background";
+            web.evaluateJavascript("window.dispatchEvent(new Event('"+event+"'))",null);
+        }
+    }
     private void suspendPrivateMedia(){
         if(web!=null&&origin!=null&&origin.permits(web.getUrl()))
             web.evaluateJavascript("window.dispatchEvent(new Event('freq-host-hidden'))",null);
@@ -299,9 +305,10 @@ public final class FREQHostActivity extends Activity {
         super.onResume();foreground=true;
         if(web!=null)web.onResume();
         if(grantOnResume)grantMic();
+        notifyPrivateLifecycle(true);
     }
     @Override protected void onStop(){
-        denyMic();suspendPrivateMedia();if(web!=null)web.onPause();
+        notifyPrivateLifecycle(false);denyMic();suspendPrivateMedia();if(web!=null)web.onPause();
         if(routeReceiverRegistered){unregisterReceiver(routeReceiver);routeReceiverRegistered=false;}
         super.onStop();
     }

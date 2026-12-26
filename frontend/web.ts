@@ -31,7 +31,7 @@ import {
   createElement,
   type IconNode,
 } from "lucide";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient, type RealtimeChannel } from "@supabase/supabase-js";
 import css from "./radio.css" with { type: "text" };
 import { clamp, frequency as clampFrequency, dialRotation, wrapIndex, polar, turnDelta, detents } from "./radio-controls";
 import { hardware3D, physicalKey } from "./hardware3d";
@@ -39,6 +39,7 @@ import { DialFoley } from "./dial-foley";
 import { installPressFeedback } from "./interaction-feedback";
 import { hostAvailability } from "./host-status";
 import {validSlot,timeRemaining,inviteRemaining,type BroadcastSlot} from "./schedule-status";
+import {privateTopic,isRefreshSignal,RefreshQueue} from "./private-updates";
 import { canonicalTimeZone, detectStationTimeZone, supportedTimeZones } from "./timezones";
 type Person = { name: string; id: string; has_pending?:boolean };
 type Part = Person & {
@@ -104,6 +105,7 @@ function date(day: string) {
 }
 let auth: SupabaseClient | undefined;
 let aiConfigured:boolean|undefined;
+let realtimeConfigured=false;
 class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -324,7 +326,7 @@ let mediaInterruptionEpoch=0;
 function pauseActiveRecording() { stopActiveRecording?.(); }
 let cleanup: Run = () => {},
   revision = 0;
-let panelStateRefresh:(()=>void)|undefined;
+let panelStateRefresh:((invalidated?:boolean)=>void)|undefined;
 const base = () => "stations/" + s!.id;
 const episodes = () => s?.episodes.filter((e) => e.status === "ready") || [];
 const current = () =>
@@ -335,7 +337,7 @@ const busy = () => ["working", "queued"].includes(latestStatus() || "");
 let panelMotion:Animation|undefined, panelMotionSeq=0, closing=false;
 let panelTrail:string[]=[];
 let lockedSignIn = false;
-let setupDone=false, sessionEpoch=0, pollTimer=0, accountIdentity="", loadingAccount:Promise<void>|undefined;
+let setupDone=false, sessionEpoch=0, accountIdentity="", loadingAccount:Promise<void>|undefined;
 let authSubscription: {unsubscribe():void}|undefined;
 let shuttingDown=false;
 let opener: HTMLElement | undefined;
@@ -916,15 +918,16 @@ function render(jump?: number) {
   }
   update();
 }
-async function refresh() {
+async function refresh(invalidated=false,foregroundOnly=false) {
   const n = ++revision, epoch=sessionEpoch;
   const result = await api("state") as State;
-  if (n === revision && epoch===sessionEpoch) {
+  if (n === revision && epoch===sessionEpoch && (!foregroundOnly||canUpdate())) {
+    if(auth&&result.id!==accountIdentity)throw new ApiError("Your sign-in changed. Please sign in again.",401);
     const previous = s?.id;
     data = result;recordServerClock(result);
     if(setupDone) render();
     if (previous && previous !== s?.id && dialog.open) close(true);
-    else if(dialog.open)panelStateRefresh?.();
+    else if(dialog.open)panelStateRefresh?.(invalidated);
   }
 }
 async function remove(path: string, question: string, title: string) {
@@ -1145,47 +1148,48 @@ function panel(title: string, back=false) {
   }
   if (title === "Inbox") {
     audio.pause();
-    const urls: string[] = [];
-    let active = true;
-    cleanup = () => {
-      active = false;
-      urls.forEach((u) => URL.revokeObjectURL(u));
+    const list=el("div","","reply-live-list");
+    const cards=new Map<string,{card:HTMLElement;player:HTMLAudioElement;url?:string;signature:string}>();
+    let active=true;
+    const dispose=(id:string)=>{const existing=cards.get(id);if(!existing)return;cards.delete(id);existing.player.pause();existing.player.removeAttribute("src");existing.player.load();if(existing.url)URL.revokeObjectURL(existing.url);existing.card.remove();};
+    cleanup=()=>{active=false;for(const id of Array.from(cards.keys()))dispose(id);};
+    say("Voice replies are shared only with their sender and recipient.");append(list);
+    const empty=el("div","","editorial-empty");const emblem=el("span","","empty-emblem");emblem.append(icon(Reply,31));
+    empty.append(emblem,el("strong","No private replies yet."),el("p","Reply while listening to a family member’s recording."),action("Back to radio",()=>close(),Radio,"secondary"));
+    const renderReplies=()=>{
+      if(!active||!list.isConnected)return;
+      const incoming=new Set(data.replies.map(r=>r.id));
+      for(const id of Array.from(cards.keys()))if(!incoming.has(id))dispose(id);
+      if(!data.replies.length){if(!empty.isConnected)list.append(empty);return;}
+      empty.remove();
+      for(const [index,r] of data.replies.entries()){
+        const signature=JSON.stringify([r.sender,r.to_name,r.from_name,r.day,r.pos,r.source,r.episode,r.station]);
+        let existing=cards.get(r.id);
+        if(existing&&existing.signature!==signature){dispose(r.id);existing=undefined;}
+        if(!existing){
+          const player=el("audio");player.controls=true;player.preload="metadata";
+          const card=el("div","","reply-card"),head=el("div","","reply-head"),person=r.sender===data.id?r.to_name:r.from_name,copy=el("div","","reply-copy");
+          copy.append(el("strong",(r.sender===data.id?"To ":"From ")+person),el("small",date(r.day)+" · Private voice reply"));head.append(el("i",initial(person),"avatar"),copy);
+          const link=action("Original moment · "+clock(r.pos),()=>{
+            const part=data.stations.find(x=>x.id===r.station)?.episodes.find(x=>x.id===r.episode)?.parts.find(x=>x.id===r.source);
+            if(part)select(r.station,r.episode,part.start+r.pos);else message("Source unavailable");
+          },Reply,"reply-link");
+          card.append(head,player,link);
+          if(r.sender===data.id)card.append(action("Delete sent reply",()=>remove("replies/"+r.id,"Delete this private reply for both listeners? Downloaded copies cannot be recalled.","Inbox"),Trash2,"reply-link"));
+          const stored={card,player,signature,url:undefined as string|undefined};cards.set(r.id,stored);existing=stored;
+          void (async()=>{try{const blob=await api("audio/"+r.id);if(active&&cards.get(r.id)===stored){stored.url=URL.createObjectURL(blob);player.src=stored.url;}}catch(error){if(active&&cards.get(r.id)===stored)message(error instanceof Error?error.message:"Private reply unavailable","error");}})();
+        }
+        // The stable card/audio node survives unrelated refreshes and new
+        // arrivals. Only revoked/changed replies are disposed; never autoplay.
+        if(list.children[index]!==existing.card)list.insertBefore(existing.card,list.children[index]||null);
+      }
     };
-    say("Voice replies are shared only with their sender and recipient.");
-    if(!data.replies.length){
-      const empty=el("div","","editorial-empty");const emblem=el("span","","empty-emblem");emblem.append(icon(Reply,31));
-      empty.append(emblem,el("strong","No private replies yet."),el("p","Reply while listening to a family member’s recording."),
-        action("Back to radio",()=>close(),Radio,"secondary"));append(empty);
-    }
-    for (const r of data.replies) {
-      const player = el("audio");
-      player.controls = true;
-      player.preload = "metadata";
-      const card = el("div", "", "reply-card");
-      const head = el("div", "", "reply-head");
-      const person = r.sender === data.id ? r.to_name : r.from_name;
-      const copy = el("div", "", "reply-copy");
-      copy.append(el("strong", (r.sender === data.id ? "To " : "From ") + person), el("small", date(r.day) + " · Private voice reply"));
-      head.append(el("i", initial(person), "avatar"), copy);
-      const link = action("Original moment · " + clock(r.pos), () => {
-        const part = data.stations
-          .find((x) => x.id === r.station)
-          ?.episodes.find((x) => x.id === r.episode)
-          ?.parts.find((x) => x.id === r.source);
-        if (part) select(r.station, r.episode, part.start + r.pos);
-        else message("Source unavailable");
-      }, Reply, "reply-link");
-      card.append(head, player, link);
-      if(r.sender===data.id)card.append(action("Delete sent reply",()=>remove("replies/"+r.id,"Delete this private reply for both listeners? Downloaded copies cannot be recalled.","Inbox"),Trash2,"reply-link"));
-      append(card);
-      run(async () => {
-        const blob = await api("audio/" + r.id);
-        if (active) urls.push((player.src = URL.createObjectURL(blob)));
-      });
-    }
+    renderReplies();panelStateRefresh=renderReplies;
   }
   if (!s) return;
   if (title === "Members") {
+    const memberSignature=()=>JSON.stringify([s?.id,s?.members.map(m=>[m.id,m.name]),owner]);
+    const before=memberSignature();panelStateRefresh=()=>{if(dialog.dataset.sheet===title&&memberSignature()!==before&&!closing){const y=dialog.scrollTop;panel(title,true);dialog.scrollTop=y;}};
     for (const p of s.members) {
       if (owner && p.id !== data.id)
         row(p.name, "Remove", () =>
@@ -1294,6 +1298,9 @@ function panel(title: string, back=false) {
     if (grid.childElementCount) append(grid);
     // A failed older cassette can otherwise be hidden by a newer ready show.
     // Expose only real failed dates and let the owner retry that exact ID.
+    const archiveSignature=()=>JSON.stringify([s?.id,s?.name,s?.pending,s?.episodes.map(e=>[e.id,e.revision,e.status,e.day])]);
+    const before=archiveSignature();
+    panelStateRefresh=()=>{if(dialog.dataset.sheet===title&&archiveSignature()!==before&&!closing){const y=window.scrollY;panel(title,true);window.scrollTo({top:y,behavior:"auto"});}};
     const failed=s.episodes.filter(e=>e.status==="failed");
     if(failed.length){
       say("Unfinished broadcasts");
@@ -1357,6 +1364,15 @@ function panel(title: string, back=false) {
     search.append(field("Find a memory",query),field("Topic",topics),actions,
       el("p","Only opted-in ready station captions are searched. Search by words stays on FREQ's server; Search by meaning sends your search text and permitted captions to Sarvam. Private replies are never included.","privacy-note"),status,results);
     append(search);item("Manage my recordings",()=>panel("My recordings"),Mic);
+    const memorySignature=()=>JSON.stringify([s?.members.map(m=>m.id),s?.episodes.map(e=>[e.id,e.revision,e.status]),s?.drops.map(d=>[d.id,d.memory_enabled,d.memory_category])]);
+    let memoryBefore=memorySignature();
+    panelStateRefresh=(invalidated)=>{
+      const next=memorySignature();
+      if((invalidated||next!==memoryBefore)&&current()&&(results.childElementCount||words.disabled)){
+        ++sequence;words.disabled=meaning.disabled=false;results.replaceChildren();status.textContent="Station updated. Search again for current shared memories.";
+      }
+      memoryBefore=next;
+    };
   }
   if (title === "My recordings") {
     item("My profile",()=>panel("Profile"),Users);
@@ -2026,9 +2042,15 @@ function onBackground(){
   persistResume(true);pauseActiveRecording();audio.pause();
   for(const a of dialog.querySelectorAll("audio"))a.pause();
 }
-document.addEventListener("visibilitychange",()=>{if(document.hidden)onBackground();else if(root.dataset.session==="ready")void pollAccount();});
-window.addEventListener("pagehide",onBackground);
+document.addEventListener("visibilitychange",()=>{if(document.hidden){onBackground();stopUpdates();}else resumeUpdates(true);});
+window.addEventListener("pagehide",()=>{onBackground();stopUpdates();});
+window.addEventListener("pageshow",()=>resumeUpdates(true));
+window.addEventListener("focus",()=>resumeUpdates(true));
+window.addEventListener("offline",()=>{stopUpdates();if(root.dataset.session==="ready")connection(true);});
+window.addEventListener("online",()=>resumeUpdates(true));
 window.addEventListener("freq-host-hidden",onBackground);
+window.addEventListener("freq-host-background",()=>{hostBackground=true;stopUpdates();});
+window.addEventListener("freq-host-active",()=>{hostBackground=false;resumeUpdates(true);});
 function revealRadio(){
   shellCleanup();shellCleanup=()=>{};shellAnimation?.cancel();++shellSeq;
   sessionShell.replaceChildren();
@@ -2036,9 +2058,10 @@ function revealRadio(){
   connection(false);window.scrollTo({top:0,behavior:"auto"});
   if(!reducedMotion())ui("main").animate([{opacity:0,transform:"translateY(4px)"},{opacity:1,transform:"translateY(0)"}],{duration:280,easing:"cubic-bezier(.2,.78,.26,1)",fill:"none"});
   if(!s)showStationStart();
+  else resumeUpdates(false);
 }
 function clearAccount(){
-  ++sessionEpoch;++revision;accountIdentity="";loadingAccount=undefined;clearTimeout(pollTimer);pollTimer=0;
+  ++sessionEpoch;++revision;stopUpdates();accountIdentity="";loadingAccount=undefined;
   root.dataset.session="boot";notice.remove();notice.textContent="";clearTimeout(timer);
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
@@ -2049,7 +2072,7 @@ function clearAccount(){
   connection(false);
 }
 async function signOutAccount(){
-  clearTimeout(pollTimer);shuttingDown=true;
+  shuttingDown=true;stopUpdates();
   try{
     if(auth){const {error}=await auth.auth.signOut({scope:"local"});if(error)throw new ApiError("Couldn't sign out securely. Try again.",error.status||503);}
     clearAccount();
@@ -2057,23 +2080,62 @@ async function signOutAccount(){
     preferredCaption="";captionLanguage="en-IN";signInEmail="";resumeInviteError="";
     if(auth)showWelcome();
     else{localStorage.setItem("freqSignedOut","1");showDemoWelcome();}
-  }finally{shuttingDown=false;if(accountIdentity)schedulePoll();}
+  }finally{shuttingDown=false;if(accountIdentity)resumeUpdates(true);}
 }
-let polling=false;
-function schedulePoll(){
-  clearTimeout(pollTimer);if(accountIdentity&&!shuttingDown)pollTimer=window.setTimeout(()=>void pollAccount(),busy()?1500:6500);
-}
-async function pollAccount(){
-  if(polling||!accountIdentity||shuttingDown){schedulePoll();return;}
-  if(document.hidden||root.dataset.session!=="ready"){schedulePoll();return;}
-  polling=true;const epoch=sessionEpoch;
-  try{await refresh();if(epoch===sessionEpoch)connection(false);}
+let hostBackground=false,realtimeLive=false,channelGeneration=0,channelPending=false,retryStep=0,channelRetry=0;
+let activeChannel:{client:SupabaseClient;channel:RealtimeChannel}|undefined;
+let channelClose:Promise<unknown>=Promise.resolve();
+const canUpdate=()=>!!accountIdentity&&!shuttingDown&&!hostBackground&&!document.hidden&&navigator.onLine!==false&&root.dataset.session==="ready";
+const refreshQueue=new RefreshQueue({now:()=>performance.now(),set:(fn,ms)=>window.setTimeout(fn,ms),clear:id=>window.clearTimeout(id)},canUpdate,async invalidated=>{
+  const epoch=sessionEpoch;
+  try{await refresh(invalidated,true);if(epoch===sessionEpoch&&canUpdate())connection(false);}
   catch(error){
     if(epoch!==sessionEpoch)return;
     if(error instanceof ApiError&&error.status===401){clearAccount();auth?showWelcome("Your session expired. Sign in again."):showDemoWelcome();}
     else connection(true);
-  }finally{polling=false;schedulePoll();}
+  }
+},()=>realtimeLive?(busy()?12000:45000):(busy()?1500:6500));
+function detachRealtime(reset=true){
+  ++channelGeneration;channelPending=false;window.clearTimeout(channelRetry);channelRetry=0;realtimeLive=false;
+  if(reset)retryStep=0;
+  const old=activeChannel;activeChannel=undefined;
+  if(old)channelClose=channelClose.catch(()=>{}).then(()=>old.client.removeChannel(old.channel)).catch(()=>{});
+  root.dataset.realtime=canUpdate()?"polling":"paused";
 }
+function stopUpdates(){refreshQueue.stop();detachRealtime();root.dataset.realtime="paused";}
+function ensureRealtime(){
+  if(!canUpdate())return;
+  const topic=auth&&realtimeConfigured&&data.id===accountIdentity?privateTopic(data.id):undefined;
+  if(!topic||!auth){root.dataset.realtime="polling";return;}
+  if(activeChannel||channelPending||channelRetry)return;
+  const client=auth,identity=accountIdentity,epoch=sessionEpoch,generation=++channelGeneration;
+  channelPending=true;
+  const current=()=>generation===channelGeneration&&epoch===sessionEpoch&&auth===client&&accountIdentity===identity&&data.id===identity&&canUpdate();
+  const retry=()=>{
+    if(!current())return;
+    detachRealtime(false);refreshQueue.request(true);
+    const delay=Math.min(60000,4000*Math.pow(2,retryStep++));
+    channelRetry=window.setTimeout(()=>{channelRetry=0;ensureRealtime();},delay);
+  };
+  void (async()=>{
+    try{
+      // Supabase JS attaches the current Auth JWT and handles token renewal;
+      // never store a second token, join a public topic, or send client hints.
+      await channelClose;if(!current())return;
+      const channel=client.channel(topic,{config:{private:true,broadcast:{self:false,ack:false}}});
+      activeChannel={client,channel};channelPending=false;
+      channel.on("broadcast",{event:"refresh"},message=>{if(current()&&realtimeLive&&isRefreshSignal(message.payload))refreshQueue.request(true);});
+      channel.subscribe(status=>{
+        if(!current())return;
+        if(status==="SUBSCRIBED"){realtimeLive=true;retryStep=0;root.dataset.realtime="live";refreshQueue.request(true);}
+        else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"||status==="CLOSED")retry();
+      });
+    }catch{retry();}
+    finally{if(generation===channelGeneration)channelPending=false;}
+  })();
+}
+function schedulePoll(){if(canUpdate()){ensureRealtime();refreshQueue.request();}}
+function resumeUpdates(catchUp:boolean){if(!canUpdate())return;ensureRealtime();refreshQueue.request(catchUp);}
 async function enterAccount(identity:string){
   if(shuttingDown)return;
   if(accountIdentity===identity&&loadingAccount)return loadingAccount;
@@ -2084,6 +2146,7 @@ async function enterAccount(identity:string){
     try{
       let result=await api("state") as State;
       if(epoch!==sessionEpoch)return;
+      if(auth&&result.id!==identity)throw new ApiError("Your sign-in changed. Please sign in again.",401);
       const before=result.stations.length,invite=storedInvite();
       let joined=false;resumeInviteError="";
       // Hosted invitations are explicit even for an existing member/account.
@@ -2146,6 +2209,7 @@ async function init(){
     auth?.auth.stopAutoRefresh();
     auth=undefined;
     aiConfigured=typeof config.ai_configured==="boolean"?config.ai_configured:undefined;
+    realtimeConfigured=config.realtime_configured===true;
     const local=["127.0.0.1","localhost","[::1]","::1"].includes(location.hostname)&&location.protocol==="http:";
     const mode=config.mode??(config.url?"hosted":local&&!config.key?"demo":undefined);
     if(mode==="hosted"){
@@ -2162,6 +2226,7 @@ async function init(){
           if(auth!==instance||!initialized||shuttingDown)return;
           if(event==="SIGNED_OUT"&&accountIdentity){clearAccount();showWelcome();}
           else if(event==="SIGNED_IN"&&session&&session.user.id!==accountIdentity)void enterAccount(session.user.id);
+          else if(event==="TOKEN_REFRESHED"&&session?.user.id===accountIdentity)resumeUpdates(true);
         },0);
       });
       authSubscription=listener.subscription;

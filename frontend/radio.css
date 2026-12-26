@@ -1025,3 +1025,7 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 .root .memory-status{color:#f1c79b;font-size:13px;line-height:1.45}
 .root .memory-preference strong{font:650 14px/1.3 Inter,system-ui,sans-serif;color:#f4efe6}
 .root .memory-preference button{min-height:44px}
+
+/* Stable private-reply nodes update in place, preserving the current listener's
+   audio control and existing layout instead of rebuilding the open sheet. */
+.root .reply-live-list{display:flex;flex-direction:column;gap:12px;min-width:0}

@@ -10,7 +10,7 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 
 [Listen on the hosted preview](https://freq-gjhq.onrender.com/) · [Experience](#experience) · [Sarvam integration](#sarvam-integration) · [Architecture](#architecture) · [Privacy](#privacy) · [Run](#run) · [Evidence](#evidence)
 
-> **Status:** Working web experience with local and hosted Supabase modes. The Free hosted preview may take about a minute to wake; deployed code may lag main. Scheduled wake-up is implemented, with live Cron delivery awaiting verification.
+> **Status:** Working web experience with local and hosted Supabase modes. The Free hosted preview may take about a minute to wake; deployed code may lag main. Scheduled wake-up and private real-time updates are implemented; hosted Cron and Realtime activation/verification remain pending.
 
 ## Experience
 
@@ -20,6 +20,7 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 | **Voice drops** | Record up to 60 seconds, see a live meter, preview and explicitly share. AI processing is optional and off by default. |
 | **Daily broadcast** | Combine original voices with available captions and spoken host transitions. Broadcast now or retry an unfinished cassette. |
 | **Private replies** | Reply to a particular speaker and timestamp, visible only to the sender and recipient. |
+| **Together, live** | Family, archive and recipient-only reply updates arrive through private signals when enabled; secure foreground polling recovers missed updates. |
 | **Cassette archive** | Revisit past episodes, seek or skip segments, select available captions and restore listening position without autoplay. |
 | **Memory Finder** | Find an author-opted-in story by words or meaning, filter reviewed topics and jump to its original cassette timestamp. |
 
@@ -55,6 +56,8 @@ flowchart TD
     B --> C["SQLite demo / Supabase Auth, Postgres, private Storage"]
     C --> D["Durable episode worker"]
     S["Supabase Cron · due work only"] -. signed wake .-> B
+    C -. committed refresh only .-> R["Private account Broadcast"]
+    R -. refresh via REST .-> A
     D --> O["Original voice recordings"]
     D --> Q{"AI consent?"}
     Q -->|Yes| T["Saaras → Translate → 105B → Bulbul"]
@@ -74,6 +77,7 @@ flowchart TD
 | Adaptive interface and model | [Exact contract](radio/app.contract), [client](frontend/web.ts), [hardware](frontend/hardware3d.ts), [CSS](frontend/radio.css) |
 | Privacy, identity, durable jobs | [API](backend/api.py), [security](backend/server_security.py), [worker](backend/worker.py) |
 | Scheduled recovery | [Cron SQL](scripts/sql/supabase-cron.sql), [Render supervisor](scripts/serve-render.py) |
+| Private real-time updates | [Realtime SQL](scripts/sql/supabase-realtime.sql), [client coalescing](frontend/private-updates.ts) |
 | Memory Finder | [Memory adapter](backend/memory.py), [private v3 migration](scripts/sql/memory-v3.sql) |
 | Hybrid mobile clients | [iOS](ios/), [Android](android/), [native guide](docs/NATIVE-CLIENTS.md) |
 
@@ -83,6 +87,7 @@ Unique station/day keys, episode leases, revisions and idempotent uploads protec
 
 - Email OTP, server-verified membership, private storage and RLS-protected hosted tables. Invitation links last 24 hours and allow up to five new members.
 - AI consent is per recording, default off. Original voices remain playable even if AI processing fails. Private replies bypass Sarvam.
+- Real-time notifications contain only a refresh hint. No station rows, recording metadata, captions or private replies travel through the socket; authorized REST reads remain the source of truth.
 - Provider keys are server-only; cached captions and bounded requests limit consumption. Host status reflects actual narration in the episode manifest.
 - Memory Finder has separate, default-off author consent. Search by words stays on FREQ; explicit meaning search sends the query and permitted ready captions to Sarvam. Private replies and unconsented recordings are excluded. Revocation/deletion clears derived data; earlier provider requests cannot be recalled.
 - Deleting a voice drop or withdrawing consent invalidates and rebuilds affected episodes. Previously downloaded copies and already-submitted provider requests cannot be recalled.
@@ -148,7 +153,8 @@ See [native clients](docs/NATIVE-CLIENTS.md) for installation, microphone permis
 1. Configure the dedicated Supabase Auth project, custom SMTP and code-only **Confirm sign up** and **Magic link** templates with `{{ .Token }}`; set the exact HTTPS redirect origin.
 2. Keep the existing private `freq` Storage bucket. Phase 6A requires the reviewed [v2→v3 migration](scripts/sql/memory-v3.sql) before deploying its matching release: 13 RLS-protected server-only tables. No backfill or silent hosted schema change. [Deployment gate](docs/RENDER.md#phase-6a-private-memory-migration).
 3. Deploy the reviewed `dist/` to one Docker web service; [the supervisor](scripts/serve-render.py) starts one API and one bounded episode worker. Configure runtime Secret Files, not client variables or committed keys.
-4. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
+4. Optional: after schema v3, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). The app safely falls back to polling until installation is verified.
+5. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
 
 See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the service only for eligible or recoverable jobs, not artificial keep-alive traffic. Free-tier sleeping, project pausing, cold starts and quotas mean exact broadcast time is not guaranteed.
 
@@ -159,10 +165,10 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | 38/38 passed, including actual disposable PostgreSQL v3 migration, private grants, scheduler, consent/cache invalidation and malformed model response checks. |
-| **Client** | TypeScript and 5/5 control checks passed. 28 ordinary browser scenarios plus both guarded fake-provider journeys passed across runs; final exact static bundle passed the new memory journey and four affected regressions. |
+| **Backend** | 40 tests passed across runs, including disposable PostgreSQL v3 migration, private Realtime RLS/routing, exact WSS CSP, scheduler and consent/cache invalidation. |
+| **Client** | TypeScript and 8/8 unit/control checks passed. Final bundle: 29 ordinary Chromium scenarios and both guarded fake-provider journeys passed, including two-account private Realtime reconnection and revocation. iOS SDK typecheck and Android API36 compile passed. |
 | **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
-| **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler delivery not yet verified. |
+| **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
 
 <details>
 <summary><b>Test commands and reproducibility</b></summary>
@@ -191,11 +197,11 @@ FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py -
 
 Use an approved private server key and synthetic audio only. These cap requests at five and forty respectively, and do not top up credit. [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing).
 
-The final Phase 4 TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
+The Phase 6B TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
 
 </details>
 
-**Remaining gates:** actual hosted scheduled delivery, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
+**Remaining gates:** actual hosted scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
 
 ---
 
