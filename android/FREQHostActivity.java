@@ -3,6 +3,11 @@ package fm.freq.family.hybrid.dev;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioManager;
 import android.content.pm.PackageManager;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
@@ -43,7 +48,17 @@ public final class FREQHostActivity extends Activity {
     private TextView errorText;
     private PermissionRequest pending;
     private AlertDialog micDialog;
-    private boolean runtimePrompt, mainFailed;
+    // Keep a cancelled OS prompt in flight until its actual callback arrives;
+    // otherwise that callback may grant a later, unrelated WebView request.
+    private boolean runtimePrompt, mainFailed, foreground, grantOnResume, routeReceiverRegistered;
+    private final BroadcastReceiver routeReceiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())){
+                denyMic();
+                suspendPrivateMedia();
+            }
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -137,7 +152,11 @@ public final class FREQHostActivity extends Activity {
                 mainFailed=false;
             }
             @Override public void onPageFinished(WebView v,String url) {
-                if(origin.permits(url)&&!mainFailed) errorPanel.setVisibility(View.GONE);
+                if(origin.permits(url)&&!mainFailed){
+                    v.setVisibility(View.VISIBLE);
+                    v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+                    errorPanel.setVisibility(View.GONE);
+                }
             }
             @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError error) {
                 if(r.isForMainFrame())showConnectionError();
@@ -161,7 +180,7 @@ public final class FREQHostActivity extends Activity {
             }
             @Override public void onPermissionRequestCanceled(PermissionRequest request) {
                 runOnUiThread(()->{
-                    if(pending==request){pending=null;runtimePrompt=false;dismissMicDialog();}
+                    if(pending==request){pending=null;grantOnResume=false;dismissMicDialog();}
                 });
             }
             @Override public void onGeolocationPermissionsShowPrompt(String url,GeolocationPermissions.Callback callback) {
@@ -189,6 +208,8 @@ public final class FREQHostActivity extends Activity {
     private void load() {
         mainFailed=false;
         errorPanel.setVisibility(View.GONE);
+        web.setVisibility(View.VISIBLE);
+        web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         web.loadUrl(origin.url());
     }
     private void showConnectionError() {
@@ -197,7 +218,12 @@ public final class FREQHostActivity extends Activity {
                 : "The FREQ server could not be reached. Check your connection and retry.");
     }
     private void showError(String message) {
-        mainFailed=true;errorText.setText(message);errorPanel.setVisibility(View.VISIBLE);
+        mainFailed=true;denyMic();suspendPrivateMedia();
+        if(web!=null){
+            web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            web.setVisibility(View.INVISIBLE);
+        }
+        errorText.setText(message);errorPanel.setVisibility(View.VISIBLE);
     }
     private static String limit(String text){return text.substring(0,Math.min(text.length(),300));}
 
@@ -208,7 +234,7 @@ public final class FREQHostActivity extends Activity {
             PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]);
     }
     private void prepareMicrophone(PermissionRequest request) {
-        if(isFinishing()||pending!=null||!onlyTrustedAudio(request)) {
+        if(isFinishing()||!foreground||runtimePrompt||pending!=null||!onlyTrustedAudio(request)) {
             request.deny();return;
         }
         pending=request;
@@ -229,13 +255,13 @@ public final class FREQHostActivity extends Activity {
         micDialog.show();
     }
     private void grantMic(){
-        PermissionRequest r=pending;pending=null;runtimePrompt=false;dismissMicDialog();
+        PermissionRequest r=pending;pending=null;grantOnResume=false;dismissMicDialog();
         if(r==null)return;
-        if(onlyTrustedAudio(r))r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+        if(foreground&&!mainFailed&&onlyTrustedAudio(r))r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
         else r.deny();
     }
     private void denyMic(){
-        PermissionRequest r=pending;pending=null;runtimePrompt=false;dismissMicDialog();
+        PermissionRequest r=pending;pending=null;grantOnResume=false;dismissMicDialog();
         if(r!=null)r.deny();
     }
     private void dismissMicDialog(){
@@ -244,21 +270,41 @@ public final class FREQHostActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] result){
         super.onRequestPermissionsResult(code,permissions,result);
         if(code!=MICROPHONE_REQUEST)return;
-        if(result.length==1&&result[0]==PackageManager.PERMISSION_GRANTED)grantMic();
-        else denyMic();
+        runtimePrompt=false;
+        if(pending==null)return;
+        if(result.length==1&&result[0]==PackageManager.PERMISSION_GRANTED){
+            // Android can deliver the permission result before onResume.
+            if(foreground)grantMic();else grantOnResume=true;
+        }else denyMic();
+    }
+    private void suspendPrivateMedia(){
+        if(web!=null&&origin!=null&&origin.permits(web.getUrl()))
+            web.evaluateJavascript("window.dispatchEvent(new Event('freq-host-hidden'))",null);
+    }
+    @Override protected void onStart(){
+        super.onStart();
+        IntentFilter filter=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(routeReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(routeReceiver,filter);
+        routeReceiverRegistered=true;
     }
     @Override protected void onPause(){
-        // OS microphone prompt may briefly pause the Activity. Do not deny
-        // that exact pending permission just because the prompt appeared.
-        if(web!=null){
-            if(!runtimePrompt && origin!=null && origin.permits(web.getUrl()))
-                web.evaluateJavascript("window.dispatchEvent(new Event('freq-host-hidden'))",null);
-            if(!runtimePrompt)web.onPause();
-        }
+        foreground=false;
+        // The runtime microphone prompt can briefly pause an Activity.
+        // Genuine background entry always revokes the request in onStop.
+        if(!runtimePrompt){denyMic();suspendPrivateMedia();if(web!=null)web.onPause();}
         super.onPause();
     }
-    @Override protected void onResume(){super.onResume();if(web!=null)web.onResume();}
-    @Override protected void onStop(){denyMic();super.onStop();}
+    @Override protected void onResume(){
+        super.onResume();foreground=true;
+        if(web!=null)web.onResume();
+        if(grantOnResume)grantMic();
+    }
+    @Override protected void onStop(){
+        denyMic();suspendPrivateMedia();if(web!=null)web.onPause();
+        if(routeReceiverRegistered){unregisterReceiver(routeReceiver);routeReceiverRegistered=false;}
+        super.onStop();
+    }
     @Override protected void onDestroy(){
         denyMic();
         if(web!=null){web.stopLoading();content.removeView(web);web.destroy();web=null;}

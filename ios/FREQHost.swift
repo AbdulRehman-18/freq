@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import AVFAudio
 
 // Standalone development host for the SAME FREQ website and backend.
 // No native bridge, no API keys, no arbitrary navigation. This is hybrid,
@@ -8,7 +9,8 @@ struct Origin {
     let url: URL
     init?(_ raw: String) {
         guard let parts=URLComponents(string:raw), let scheme=parts.scheme,
-              let host=parts.host, parts.user==nil, parts.password==nil,
+              let host=parts.host, !host.isEmpty, parts.user==nil, parts.password==nil,
+              parts.port.map({(1...65535).contains($0)}) ?? true,
               (parts.path.isEmpty || parts.path=="/"), parts.query==nil, parts.fragment==nil,
               scheme=="https" || (scheme=="http" && ["127.0.0.1","localhost","::1"].contains(host)),
               let value=parts.url else { return nil }
@@ -88,16 +90,20 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
     @objc private func loadRadio(){
         errorLabel.isHidden=true; retry.isHidden=true
+        web.isHidden=false;web.accessibilityElementsHidden=false
         loading.startAnimating()
         web.load(URLRequest(url:origin.url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:25))
     }
     private func failed(){
         loading.stopAnimating()
+        suspendPrivateMedia()
+        web.isHidden=true;web.accessibilityElementsHidden=true
         errorLabel.text="FREQ. is unavailable. Check the configured server and try again."
         errorLabel.isHidden=false; retry.isHidden=false
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
         loading.stopAnimating(); errorLabel.isHidden=true; retry.isHidden=true
+        webView.isHidden=false;webView.accessibilityElementsHidden=false
         #if targetEnvironment(simulator)
         if initial && origin.url.host=="127.0.0.1" && origin.port==4187 &&
            ProcessInfo.processInfo.arguments.contains("--fixture-playback-smoke") {
@@ -136,8 +142,12 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
         // Fixed lifecycle event only, never a general native bridge. Do not
         // trigger it on permission prompts; genuine background entry only.
         web.evaluateJavaScript("window.dispatchEvent(new Event('freq-host-hidden'))",completionHandler:nil)
+        // The web process may already be suspended or busy. Also request
+        // native capture termination and pause (not an automatic resume).
+        web.setMicrophoneCaptureState(.none,completionHandler:nil)
+        web.pauseAllMediaPlayback(completionHandler:nil)
     }
-        func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if (error as NSError).code != NSURLErrorCancelled {failed()}}
+    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if (error as NSError).code != NSURLErrorCancelled {failed()}}
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){if (error as NSError).code != NSURLErrorCancelled {failed()}}
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){failed()}
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
@@ -155,7 +165,8 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
     func webView(_ webView:WKWebView,requestMediaCapturePermissionFor source:WKSecurityOrigin,initiatedByFrame frame:WKFrameInfo,type:WKMediaCaptureType,decisionHandler:@escaping(WKPermissionDecision)->Void){
         // The OS/webview asks the listener. Camera and foreign frames never
         // receive a grant. No background recording or automatic microphone.
-        decisionHandler(type == .microphone && frame.isMainFrame && origin.allows(source) ? .prompt:.deny)
+        decisionHandler(type == .microphone && frame.isMainFrame && origin.allows(source) &&
+                        UIApplication.shared.applicationState == .active ? .prompt:.deny)
     }
     func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void){
         guard frame.isMainFrame && origin.allows(frame.request.url) && presentedViewController==nil else{completionHandler(false);return}
@@ -174,6 +185,16 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
 @main final class AppDelegate:UIResponder,UIApplicationDelegate{
     var window:UIWindow?
+    @objc private func interrupted(_ note:Notification){
+        guard let value=note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue:value) == .began else{return}
+        DispatchQueue.main.async{[weak self] in (self?.window?.rootViewController as? RadioController)?.suspendPrivateMedia()}
+    }
+    @objc private func routeChanged(_ note:Notification){
+        guard let value=note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue:value) == .oldDeviceUnavailable else{return}
+        DispatchQueue.main.async{[weak self] in (self?.window?.rootViewController as? RadioController)?.suspendPrivateMedia()}
+    }
     func applicationDidEnterBackground(_ application:UIApplication) {
         (window?.rootViewController as? RadioController)?.suspendPrivateMedia()
     }
@@ -190,6 +211,10 @@ final class RadioController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
         window.rootViewController=RadioController(origin:origin)
         window.makeKeyAndVisible();self.window=window
+        // WebKit owns the audio session. Observe interruptions and output
+        // loss without replacing the system's session category/focus policy.
+        NotificationCenter.default.addObserver(self,selector:#selector(interrupted(_:)),name:AVAudioSession.interruptionNotification,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(routeChanged(_:)),name:AVAudioSession.routeChangeNotification,object:nil)
         return true
     }
 }

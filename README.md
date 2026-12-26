@@ -83,30 +83,52 @@ The test runner defaults to the isolated fixture port 4187 and rejects the norma
 
 ## The AI layer: Sarvam
 
-The worker optionally integrates Sarvam's speech-to-text, translation, chat and text-to-speech APIs:
+FREQ transforms consented family voice drops into a multilingual radio broadcast using four [Sarvam products](https://www.sarvam.ai/year-end-hackathon). The original voices always stay in the episode.
 
-- **Saaras v4:** transcription of opted-in voice drops.
-- **Sarvam Translate v1:** source + selected broadcast-language captions and an English option; only missing chosen translations are generated, not all ten for every clip.
-- **Sarvam 105B:** selects a predefined host transition, rather than inventing quotes or narrating arbitrary untrusted text.
-- **Bulbul v3:** optional spoken host transitions.
+| Product | Role in FREQ | Implementation |
+| --- | --- | --- |
+| **Saaras** (`saaras:v4`) | Transcribes opted-in recordings in the selected spoken language, including code-mixed speech. | [`captions()`](backend/worker.py#L83-L144) · `POST /speech-to-text` |
+| **Mayura / Sarvam Translate** (`sarvam-translate:v1`) | Produces captions in the station's broadcast language and English, requesting only missing variants. | [`captions()`](backend/worker.py#L83-L144) · `POST /translate` |
+| **Sarvam 105B** (`sarvam-105b`) | Chooses a short, prewritten radio-host transition from allowed choices, without inventing quotations. | [`host()`](backend/worker.py#L155-L213) · `POST /v2/chat/completions` |
+| **Bulbul** (`bulbul:v3`) | Speaks the selected transition in the station's language; audible host segments are inserted between original voices. | [`host()` / `produce()`](backend/worker.py#L155-L259) · `POST /text-to-speech` |
 
-Set `SARVAM_API_KEY` as a **server-side environment variable** only when you intend to test the integration. Private replies bypass AI; only explicitly opted-in shared recordings are processed. Without a key or after a provider failure, original speech remains playable and the app provides its local caption/transition fallback where available.
+### Verified integration
 
-A bounded live Sarvam smoke test passed on 25 Dec 2026 using a freshly synthesized fictional Kannada sentence: actual transcription, both English/Hindi translations, a valid selected transition, the Hindi host audio, and a decodable composed episode. Exactly five requests succeeded; no family recordings or hosted Supabase data were used. A separate bounded real ten-language run on 25 Dec 2026 succeeded in **40/40 actual provider requests** (no retries). Every Indian target language produced expected-script captions, a valid model-selected host transition, localized Bulbul narration and a decodable composed broadcast. Actual native-input Saaras was verified for Hindi, Kannada, Bengali, Tamil and Telugu. Gujarati, Marathi, Punjabi, Malayalam and Odia were verified using an English fictional recording with real localized target output; the native-input path for those five has controlled contract tests but no live native sample yet. These are functional synthetic integration checks, not native-speaker quality or physical-device benchmarks. No real family recordings or hosted data were involved. The worker caches completed consented caption variants, bounds each episode to 144 provider attempts and stops further calls for the attempt after an auth or prepaid-quota rejection.
+- Initial live smoke: **5/5 provider requests** successful using a fictional Kannada recording on 25 December 2026. Actual transcription, English and Hindi translation, a valid 105B selection, spoken Hindi host audio and the final decoded MP3 were verified.
+- Separate ten-language live matrix: **40/40 actual provider requests** successful, without retries. All ten Indian target languages produced expected-script captions, a valid host choice, localized narration and a decodable episode.
+- Native-language input transcription was verified live in Hindi, Kannada, Bengali, Tamil and Telugu. Gujarati, Marathi, Punjabi, Malayalam and Odia were verified as localized target outputs using fictional English recordings. Those five native-input paths remain covered by offline contract tests, not live native samples.
 
-Automated regressions remain offline. For an explicitly approved repeat (consumes API quota), pass the key through the private server environment and run:
+These checks used synthetic recordings, not real family data, and are not native-speaker quality or physical-device benchmarks. `SARVAM_API_KEY` stays server-side. Explicit consent is required per shared recording; private replies bypass AI entirely. Without AI or after provider failure, original speech remains playable. Captions are cached; each episode has a maximum of 144 provider attempts, with a stop on authentication or prepaid-balance rejection.
+
+### Sarvam roadmap — not implemented
+
+These are proposed independent features, **not currently integrated** and not claimed as hackathon product usage. Each needs working code, consent safeguards and a real bounded integration test before activation.
+
+| Product | Proposed FREQ feature |
+| --- | --- |
+| [Token Factory](https://docs.sarvam.ai/api/token-factory) | Optional independent open-weight model to draft a searchable episode title for author review. |
+| [Sarvam Prism](https://docs.sarvam.ai/api/token-factory/decisions-api) | Classify consented voice drops into family-selected story themes; leave uncertain content unclassified. |
+| [Dictate](https://docs.sarvam.ai/api/api-guides-tutorials/dictate/overview) | Turn a deliberately recorded memory note into editable clean text before the author shares it. |
+| [Document AI](https://docs.sarvam.ai/doc-ai/getting-started/overview) | Extract readable archive text from a family letter or handwritten recipe, with review and permission. |
+| [Voice Agents](https://docs.sarvam.ai/voice-agents/why-voice-agents) | User-initiated spoken navigation and voice recording for relatives who find touch controls difficult; require authenticated station access. |
+| [Content Studio](https://docs.sarvam.ai/creative/studio-overview) | Optional labelled dubbing of an approved recording, preserving the original; no cloning without explicit speaker consent. |
+| [Cowork](https://docs.sarvam.ai/cowork/use-cases/overview) | Review-first station administration assistant that proposes a weekly show plan using explicitly shared information; no autonomous sharing or private-recording access. |
+
+### Reproduce the integration checks
+
+Normal automated tests stay offline. The commands below consume prepaid API quota; run them only with explicit authorization and confirmed available credits. Use a private server environment, never a client-side key.
 
 ```sh
 FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-smoke.py
 ```
 
-If the credential is already in the ignored owner-only FREQ config, explicitly append `--stored-key` to the smoke command instead of exporting the secret. The smoke injects only the relevant key into the isolated process; it will not use the hosted database or existing demo data. A successful test requires actual transcription, both translations, an accepted bounded transition selection, a nonempty spoken Bulbul host segment and a decodable MP3; a local fallback is NOT counted as a successful live integration. The smoke has a five-call budget, with no automatic retries. To run the entire ten-language target matrix only after separate permission and confirmation that prepaid credit is available:
+To use the existing owner-only ignored configuration instead, pass `--stored-key`. The smoke uses an isolated synthetic fixture and at most five calls, with no automatic retries. A fallback alone does not count as a successful integration.
 
 ```sh
 FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py --stored-key --prepaid-confirmed --max-calls 40
 ```
 
-The matrix halts on provider rejection or invalid response, uses at most four requests per target and never purchases credits or uses a real user recording. See [official supported language codes](https://docs.sarvam.ai/api/getting-started/supported-languages) and [billing policy](https://docs.sarvam.ai/api/platform/billing).
+The ten-language run is capped at four calls per target, stops on invalid results or rejection, and never buys credits. See [language codes](https://docs.sarvam.ai/api/getting-started/supported-languages) and [billing](https://docs.sarvam.ai/api/platform/billing).
 
 ## Architecture
 
@@ -147,6 +169,8 @@ Local data, credentials, dependencies, caches, and native build outputs are igno
 No React or Next.js runtime is used, and there is no separate mobile-project copy.
 
 ### Standalone iOS simulator development host
+
+See the [native clients readiness guide](docs/NATIVE-CLIENTS.md) for secure email OTP handoff, interruption behavior, package builds and the physical-device test checklist.
 
 The same live Expo Exact web client can also run in an installable iOS simulator app using a small Swift/WKWebView host. It keeps the same FREQ backend and radio components, allows microphone access only after the listener chooses Record, and restricts navigation to its configured origin. It is intentionally a **hybrid** development app, not the pure native Exact renderer or an App Store build.
 

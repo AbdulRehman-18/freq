@@ -277,10 +277,8 @@ let data: State = {id:"",name:"",stations:[],replies:[]},
   pendingSeek: number | undefined,
   owner = false;
 let stopActiveRecording: (() => void) | undefined;
+let mediaInterruptionEpoch=0;
 function pauseActiveRecording() { stopActiveRecording?.(); }
-document.addEventListener("visibilitychange", () => { if (document.hidden) pauseActiveRecording(); });
-window.addEventListener("pagehide", pauseActiveRecording);
-window.addEventListener("freq-host-hidden", pauseActiveRecording);
 let cleanup: Run = () => {},
   revision = 0;
 const base = () => "stations/" + s!.id;
@@ -557,9 +555,13 @@ function setup() {
       // the protected Blob is already attached, play from this exact gesture.
       if (!audio.getAttribute("src")) return message("Audio is loading");
       if (!audio.paused) return audio.pause();
-      if (audio.currentTime === 0 || audio.ended)
-        api("episodes/" + ep.id + "/listen", {}).catch(() => {});
+      const starting=audio.currentTime===0||audio.ended;
+      const playingEpisode=ep.id, interruption=mediaInterruptionEpoch;
       await audio.play();
+      if(document.hidden||interruption!==mediaInterruptionEpoch||ep?.id!==playingEpisode){
+        audio.pause();return;
+      }
+      if(starting)api("episodes/" + playingEpisode + "/listen", {}).catch(() => {});
       root.dataset.mode = "broadcast";
     });
   button("previous").onclick = () => skip(-1);
@@ -1254,24 +1256,37 @@ function recorder(p: Part | undefined, offset: number) {
     m: MediaRecorder | undefined,
     ctx: AudioContext | undefined,
     timer = 0;
+  let requestGeneration=0, requesting=false;
   function release() {
-    stopActiveRecording=undefined;
-    root.dataset.recording="false";
-    hardware3D.recording(ui("case"),false);
-    button("record").setAttribute("aria-pressed","false");
+    // A late permission result from a closed sheet must not clear a new
+    // recorder's lifecycle callback or the new recorder's red indicator.
+    if(stopActiveRecording===interrupt){
+      stopActiveRecording=undefined;
+      root.dataset.recording="false";
+      hardware3D.recording(ui("case"),false);
+      button("record").setAttribute("aria-pressed","false");
+    }
     clearInterval(timer);
-    stream?.getTracks().forEach(t=>{t.onended=null;t.stop();});
+    stream?.getTracks().forEach(t=>{t.onended=null;t.onmute=null;t.stop();});
     stream=undefined;
     void ctx?.close().catch(()=>{});
     ctx=undefined;
   }
   function stop() {
-    if (m?.state === "recording") m.stop();
+    if(m && m.state!=="inactive")m.stop();
+    // Release capture synchronously; onstop still delivers the final buffered
+    // preview, but a suspended web process cannot keep live microphone tracks.
+    release();
+  }
+  function interrupt(){
+    if(requesting){
+      requesting=false;++requestGeneration;release();
+      if(active){reset();message("Microphone request interrupted. Tap Record to retry.");}
+    }else stop();
   }
   cleanup = () => {
-    active = false;
+    active = false;requesting=false;++requestGeneration;
     stop();
-    release();
     URL.revokeObjectURL(preview);
   };
   function reset() {
@@ -1284,12 +1299,20 @@ function recorder(p: Part | undefined, offset: number) {
     if (p) area.append(el("p", "Only you and " + p.name + " can access this reply. It is not processed by AI.", "privacy-note"));
   }
   async function start() {
+    if(!active||requesting||document.hidden)return;
+    const generation=++requestGeneration;
+    requesting=true;stopActiveRecording=interrupt;
     area.replaceChildren(
       faceplate("requesting", el("div", "0:00", "record-clock")),
       el("p", "Waiting for microphone…", "record-status"));
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!active) return release();
+      const granted=await navigator.mediaDevices.getUserMedia({audio:true});
+      if(!active||generation!==requestGeneration||document.hidden){
+        granted.getTracks().forEach(t=>t.stop());
+        if(active&&generation===requestGeneration)interrupt();
+        return;
+      }
+      requesting=false;stream=granted;
       const mimeType = [
         "audio/webm;codecs=opus",
         "audio/mp4",
@@ -1307,7 +1330,9 @@ function recorder(p: Part | undefined, offset: number) {
         rec.onstop=null;stop();release();
         if(active){reset();message("Recording interrupted. Please retry.");}
       };
-      stream.getAudioTracks().forEach(track=>{track.onended=()=>{if(active)stop();};});
+      stream.getAudioTracks().forEach(track=>{
+        track.onended=track.onmute=()=>{if(active)interrupt();};
+      });
       rec.onstop = () => {
         release();
         if (!active) return;
@@ -1381,7 +1406,7 @@ function recorder(p: Part | undefined, offset: number) {
         elapsed = el("div", "0:00", "record-clock");
       startedAt = performance.now();
       rec.start();
-      stopActiveRecording=stop;
+      stopActiveRecording=interrupt;
       root.dataset.recording="true";
       hardware3D.recording(ui("case"),true);
       button("record").setAttribute("aria-pressed","true");
@@ -1402,7 +1427,8 @@ function recorder(p: Part | undefined, offset: number) {
         if (t >= 59.8) stop();
       }, 60);
     } catch {
-      release();
+      if(!active||generation!==requestGeneration)return;
+      requesting=false;release();
       reset();
       message("Allow microphone access on HTTPS or localhost, then retry.");
     }
@@ -1636,7 +1662,7 @@ function showWelcome(note=""){
   content.append(el("p","New here? Verify your email to get started.","session-link-line"));
 }
 function showEmailSent(){
-  const {content,copy,top}=shell("email-sent","Check your inbox.","Open the sign-in link on the device and browser where you want to listen.","One more step");
+  const {content,copy,top}=shell("email-sent","Check your inbox.","Open the link in the browser where you want to listen. In the FREQ app, enter the email code instead, if provided.","One more step");
   addShellBack(top,()=>showWelcome());
   const receipt=el("div","","editorial-notice receipt-art");
   const badge=el("span","","notice-icon");badge.append(icon(Check,24));
@@ -1760,6 +1786,7 @@ function persistResume(force=false){
 audio.addEventListener("timeupdate",()=>persistResume());
 audio.addEventListener("pause",()=>persistResume(true));
 function onBackground(){
+  ++mediaInterruptionEpoch;
   persistResume(true);pauseActiveRecording();audio.pause();
   for(const a of dialog.querySelectorAll("audio"))a.pause();
 }
