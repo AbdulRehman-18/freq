@@ -32,6 +32,7 @@ android/build/
 
 .ruff_cache/
 freq-runtime.env
+freq-scheduler.key
 
 # Prior concept-reference crops: preserve locally during preview migration,
 # never use them in the modeled UI or include them in the release.

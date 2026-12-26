@@ -1,0 +1,136 @@
+"""Real local PostgreSQL tests; Vault and pg_net are inert fixture substitutes.
+
+No user database, external connection or credentials. Skip when a local
+PostgreSQL server toolchain isn't installed, or if running as root.
+"""
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from zoneinfo import ZoneInfo
+
+import pytest
+from backend.server_security import scheduler_signature_valid
+
+ROOT = Path(__file__).resolve().parents[2]
+
+@pytest.fixture(scope="module")
+def pg():
+    if getattr(os, "geteuid", lambda: 1)() == 0 or not shutil.which("pg_config"):
+        pytest.skip("Local non-root PostgreSQL server toolchain required")
+    bindir = Path(subprocess.check_output(["pg_config","--bindir"], text=True).strip())
+    if not all((bindir/name).is_file() for name in ("initdb","pg_ctl","postgres")):
+        pytest.skip("Local PostgreSQL server executables unavailable")
+    import psycopg
+    with tempfile.TemporaryDirectory(prefix="freq-cron-pg-", dir="/tmp") as work:
+        root = Path(work)
+        data = root/"data"
+        socket = root/"sock"
+        socket.mkdir(mode=0o700)
+        # Unique private Unix socket path, no TCP listener.
+        subprocess.run([bindir/"initdb","-D",data,"--auth-local=trust",
+            "--auth-host=reject","--no-locale","--encoding=UTF8","--username=freq_fixture",
+            "--no-sync"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        subprocess.run([bindir/"pg_ctl","-D",data,"-l",root/"postgres.log","-w","start",
+            "-o",f"-c listen_addresses='' -p 55491 -k {socket}"],check=True,
+            stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        try:
+            with psycopg.connect(host=str(socket),port=55491,user="freq_fixture",dbname="postgres",
+                                 autocommit=True,connect_timeout=5) as conn:
+                conn.execute("""
+                create role anon nologin;
+                create role authenticated nologin;
+                create role service_role nologin;
+                create schema freq;
+                create schema extensions;
+                create extension pgcrypto with schema extensions;
+                create schema vault;
+                create table vault.decrypted_secrets(name text,decrypted_secret text);
+                create schema net;
+                create table net.requests(id bigserial primary key,url text,body jsonb,headers jsonb,timeout integer);
+                create function net.http_post(url text,body jsonb default '{}',params jsonb default '{}',
+                    headers jsonb default '{}',timeout_milliseconds integer default 2000)
+                    returns bigint language sql as $$
+                    insert into net.requests(url,body,headers,timeout) values ($1,$2,$4,$5) returning id
+                    $$;
+                create table freq.stations(id text primary key,zone text,alarm text);
+                create table freq.drops(id text primary key,station text,episode text,created double precision);
+                create table freq.episodes(id text primary key,station text,day text,status text,
+                    attempts integer,lease double precision,unique(station,day));
+                create table freq.service_status(name text primary key,updated double precision,status text);
+                """)
+                conn.execute((ROOT/"scripts/sql/supabase-cron.sql").read_text())
+                yield conn
+        finally:
+            subprocess.run([bindir/"pg_ctl","-D",data,"-m","fast","-w","stop"],check=True,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+
+
+def test_sql_cutoff_matches_python_zoneinfo(pg):
+    # Includes a spring gap, autumn repeat, half-hour change, and standard
+    # offset cases. Compare the exact instant, not only formatted local time.
+    cases = [
+        ("UTC",datetime(2027,1,1,20)),
+        ("Asia/Kolkata",datetime(2027,1,1,20)),
+        ("America/New_York",datetime(2027,3,14,2,30)),
+        ("America/New_York",datetime(2027,11,7,1,30)),
+        ("Australia/Lord_Howe",datetime(2027,4,4,1,45)),
+        ("Europe/London",datetime(2027,10,31,1,30)),
+    ]
+    for zone,wall in cases:
+        actual=pg.execute("select freq.cron_wall_time(%s,%s)",(wall,zone)).fetchone()[0]
+        assert actual.timestamp()==wall.replace(tzinfo=ZoneInfo(zone),fold=0).timestamp()
+    for role in ("anon","authenticated","service_role"):
+        assert pg.execute("select has_function_privilege(%s,'freq.cron_wake_due()','EXECUTE')",(role,)).fetchone()==(False,)
+
+
+def test_sql_due_data_and_recovery_only(pg):
+    pg.execute("truncate freq.stations,freq.drops,freq.episodes")
+    at=lambda h,m:datetime(2027,1,1,h,m,tzinfo=timezone.utc)
+    due=lambda t:pg.execute("select freq.cron_has_due(%s)",(t,)).fetchone()[0]
+    pg.execute("insert into freq.stations values ('fixture','Asia/Kolkata','20:00')")
+    assert not due(at(14,30))
+    pg.execute("insert into freq.drops values ('drop','fixture',null,%s)",(at(14,20).timestamp(),))
+    assert not due(at(14,29)) and due(at(14,30))
+    pg.execute("insert into freq.episodes values ('e','fixture','2027-01-01','ready',1,0)")
+    assert not due(at(14,30))  # same local day never triggers again
+    assert due(datetime(2027,1,2,14,30,tzinfo=timezone.utc))
+    pg.execute("update freq.drops set episode='e'")
+    pg.execute("update freq.episodes set status='queued',attempts=1,lease=%s",(at(15,0).timestamp(),))
+    assert not due(at(14,30)) and due(at(15,1))
+    pg.execute("update freq.episodes set status='working',attempts=3")
+    assert due(at(15,1))  # expired final attempt must be marked failed
+    pg.execute("update freq.episodes set status='failed'")
+    assert not due(at(15,1))
+
+
+def test_sql_wake_is_throttled_signed_and_idle_only(pg):
+    pg.execute("truncate freq.stations,freq.drops,freq.episodes,freq.service_status,net.requests,vault.decrypted_secrets")
+    key="ab"*32
+    target="https://freq-fixture.onrender.com/internal/scheduler/wake"
+    pg.execute("insert into vault.decrypted_secrets values ('freq_scheduler_url',%s),('freq_scheduler_secret',%s)",(target,key))
+    wake=lambda:pg.execute("select freq.cron_wake_due()").fetchone()[0]
+    assert wake() is None
+    pg.execute("insert into freq.stations values ('fixture','UTC','00:00')")
+    pg.execute("insert into freq.drops values ('drop','fixture',null,extract(epoch from now())-86400)")
+    pg.execute("insert into freq.service_status values ('worker',extract(epoch from now()),'online')")
+    assert wake() is None
+    pg.execute("update freq.service_status set updated=updated-300 where name='worker'")
+    req=wake();assert isinstance(req,int)
+    assert wake() is None
+    assert pg.execute("select count(*) from net.requests").fetchone()==(1,)
+    actual,body,headers,timeout=pg.execute("select url,body,headers,timeout from net.requests where id=%s",(req,)).fetchone()
+    assert actual==target and body=={} and timeout==120000
+    assert set(headers)=={"Content-Type","X-Freq","X-Freq-Scheduler-Timestamp","X-Freq-Scheduler-Signature"}
+    assert key not in str(headers) and headers["X-Freq"]=="1"
+    assert scheduler_signature_valid(key,headers["X-Freq-Scheduler-Timestamp"],headers["X-Freq-Scheduler-Signature"],datetime.now(timezone.utc).timestamp())
+    assert pg.execute("select count(*) from freq.episodes").fetchone()==(0,) # DB Cron does not claim jobs
+    pg.execute("update freq.service_status set updated=updated-181 where name='cron-wake'")
+    assert isinstance(wake(),int) # retry only when still due
+    pg.execute("update freq.service_status set updated=updated-181 where name='cron-wake'")
+    pg.execute("update vault.decrypted_secrets set decrypted_secret='https://example.invalid/internal/scheduler/wake' where name='freq_scheduler_url'")
+    with pytest.raises(Exception,match="configuration missing or invalid"):
+        wake()
+    assert pg.execute("select count(*) from net.requests").fetchone()==(2,)

@@ -40,5 +40,7 @@ test("host availability uses actual voiced manifest only, not consent inference"
  expect(hostAvailability([original],true).label).toBe("No host · originals");
  expect(hostAvailability([{...voiced,end:0},original],true).included).toBe(false);
  expect(hostAvailability([voiced,{...original,start:1.5,end:3}],false).included).toBe(true);
+ expect(hostAvailability([{...original,captions:{"en-IN":"Fictional words"}}],true).label).toBe("Captions · no host");
+ expect(hostAvailability([{...original,captions:{"en-IN":"Fictional words"}}],false).detail.includes("available captions")).toBe(true);
 });
 console.log(total+" control checks passed");

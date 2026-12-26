@@ -6,7 +6,7 @@ from uuid import uuid4
 # Never run integration tests against hosted services.
 temp = TemporaryDirectory()
 os.environ["DATA_DIR"] = temp.name
-for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY", "PUBLIC_ORIGIN", "SARVAM_API_KEY"]:
+for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY", "PUBLIC_ORIGIN", "SARVAM_API_KEY", "FREQ_SCHEDULER_SECRET"]:
     os.environ.pop(key, None)
 from fastapi.testclient import TestClient
 
@@ -653,3 +653,110 @@ def test_renewable_lease_and_unspoken_failed_ai_host(monkeypatch):
     assert c.get("/audio/"+eid).headers["content-type"]=="audio/mpeg"
     assert parts[0]["captions"]["en-IN"]=="Fictional actual caption"
     assert "text-to-speech" in calls and not worker.renew_lease(e)
+
+def test_signed_scheduler_is_due_only_and_idempotent(monkeypatch,tmp_path,request):
+    import hashlib
+    import hmac
+    from datetime import datetime, timezone
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy import create_engine
+    fixture_db=create_engine(f"sqlite:///{tmp_path}/cron-fixture.db",connect_args={"timeout":5})
+    request.addfinalizer(fixture_db.dispose)
+    monkeypatch.setattr(api,"db",fixture_db)
+    monkeypatch.setattr(api,"root",tmp_path)
+    api.init()
+    owner = account()
+    sid = owner.post("/stations", json=dict(name="Cron fixture", freq=98.3,
+        zone="UTC", alarm="20:00", lang="en-IN")).json()
+    base = f"/stations/{sid}"
+    early = send(owner, base+"/drops").json()
+    late = send(owner, base+"/drops").json()
+    now = datetime(2027, 1, 2, 9, tzinfo=timezone.utc)
+    with api.transaction() as q:
+        q("update drops set created=:t where id=:d",
+          t=datetime(2027,1,1,19,59,tzinfo=timezone.utc).timestamp(), d=early)
+        q("update drops set created=:t where id=:d",
+          t=datetime(2027,1,1,20,1,tzinfo=timezone.utc).timestamp(), d=late)
+
+    secret = "ab"*32  # synthetic fixture, never a real credential
+    def headers(at=None, key=secret):
+        stamp=str(int(api.time.time()) if at is None else at)
+        sig=hmac.new(key.encode(),("freq.scheduler.wake.v1."+stamp+".{}").encode(),
+                     hashlib.sha256).hexdigest()
+        return {"x-freq":"1", "x-freq-scheduler-timestamp":stamp,
+                "x-freq-scheduler-signature":sig}
+
+    path="/internal/scheduler/wake"
+    client=TestClient(api.app)
+    assert client.post(path,json={},headers=headers()).status_code==404
+    monkeypatch.setattr(api,"SCHEDULER_SECRET",secret)
+    # Keep real request-signature time, but freeze only the schedule instant.
+    real_schedule=api.schedule_due
+    schedule_calls=[]
+    def schedule(q):
+        schedule_calls.append(True)
+        return real_schedule(q,now=now)
+    monkeypatch.setattr(api,"schedule_due",schedule)
+    monkeypatch.setattr(worker,"produce",lambda *args: (_ for _ in ()).throw(AssertionError("Cron must never render")))
+    assert client.post(path,json={},headers={"x-freq":"1"}).status_code==403
+    assert client.post(path,json={},headers=headers(key="cd"*32)).status_code==403
+    assert client.post(path,json={},headers=headers(at=int(api.time.time())-301)).status_code==403
+    assert client.post(path,json={},headers=headers(at=int(api.time.time())+31)).status_code==403
+    assert client.post(path,json={"station":sid},headers=headers()).status_code==403
+    assert client.post(path,json={},headers={k:v for k,v in headers().items() if k!="x-freq"}).status_code==403
+    with api.transaction(write=False) as q:
+        assert q("select id from episodes where station=:s",s=sid)==[]
+    # Concurrent signed requests do not create multiple jobs, override leases,
+    # expose family data, or call the AI worker.
+    signed=headers()
+    def wake(_):
+        with TestClient(api.app) as caller:
+            r=caller.post(path,json={},headers=signed)
+            return r.status_code,r.json()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(wake,range(8)))==[(200,{"status":"accepted"})]*8
+    assert len(schedule_calls)==1
+    with api.transaction() as q:
+        jobs=q("select id,day,status,attempts,calls from episodes where station=:s",s=sid)
+        assert len(jobs)==1 and jobs[0]["day"]=="2027-01-01"
+        assert jobs[0]["status"]=="queued" and jobs[0]["attempts"]==jobs[0]["calls"]==0
+        eid=jobs[0]["id"]
+        assert q("select episode from drops where id=:d",d=early)[0]["episode"]==eid
+        assert q("select episode from drops where id=:d",d=late)[0]["episode"] is None
+        q("update episodes set status='working',attempts=1,calls=2,lease=:l where id=:e",l=now.timestamp()+300,e=eid)
+    assert wake(0)==(200,{"status":"accepted"})
+    assert len(schedule_calls)==1
+    newer=headers(at=int(signed["x-freq-scheduler-timestamp"])+1)
+    assert client.post(path,json={},headers=newer).json()=={"status":"accepted"}
+    assert len(schedule_calls)==2
+    with api.transaction() as q:
+        job=q("select status,attempts,calls,lease from episodes where id=:e",e=eid)[0]
+        assert job=={"status":"working","attempts":1,"calls":2,"lease":now.timestamp()+300}
+        # Prevent this frozen fixture from affecting later tests.
+        q("update episodes set status='failed' where station=:s",s=sid)
+        q("update drops set created=:t where id=:d",t=now.timestamp()+1,d=late)
+
+def test_retry_exact_failed_cassette_after_cutoff():
+    from datetime import datetime,timedelta,timezone
+    owner,guest,outsider=account(),account(),account()
+    sid=station(owner);join(owner,sid,guest);base=f"/stations/{sid}"
+    drop=send(guest,base+"/drops").json();eid=owner.post(base+"/episodes").json()
+    with api.transaction() as q:
+        # Use an earlier date outside the current manual Broadcast Now cutoff.
+        yesterday=str((datetime.now(timezone.utc)-timedelta(days=2)).date())
+        q("update episodes set day=:day,status='failed',attempts=3,calls=7,revision=4,lease=0 where id=:e",day=yesterday,e=eid)
+    path=f"/episodes/{eid}/retry"
+    assert guest.post(path,json={}).status_code==403
+    assert outsider.post(path,json={}).status_code==403
+    assert owner.post(path,json={}).json()==eid
+    with api.transaction() as q:
+        job=q("select day,status,attempts,calls,revision,lease from episodes where id=:e",e=eid)[0]
+        assert job=={"day":yesterday,"status":"queued","attempts":0,"calls":7,"revision":5,"lease":0.0}
+        assert q("select episode from drops where id=:d",d=drop)[0]["episode"]==eid
+        q("update episodes set status='working',attempts=1,calls=8,lease=123 where id=:e",e=eid)
+    assert owner.post(path,json={}).json()==eid
+    with api.transaction() as q:
+        job=q("select day,status,attempts,calls,revision,lease from episodes where id=:e",e=eid)[0]
+        assert job=={"day":yesterday,"status":"working","attempts":1,"calls":8,"revision":5,"lease":123.0}
+        q("update episodes set status='failed',attempts=3,lease=0 where id=:e",e=eid)

@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -23,7 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
-    is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema,
+    is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +32,8 @@ TIMEZONE_NAMES = frozenset(TIMEZONE_CATALOG["zones"])
 root = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / ".data")))
 root.mkdir(parents=True, exist_ok=True, mode=0o700)
 hosted = hosted_config(os.environ)
+# Local/demo mode never accepts the external scheduler.
+SCHEDULER_SECRET = os.getenv("FREQ_SCHEDULER_SECRET", "") if hosted else ""
 low_resource = low_resource_profile(os.environ)
 url = hosted.url if hosted else ""
 service = hosted.service_key if hosted else ""
@@ -852,10 +854,62 @@ def queue(q,s,manual=False,now=None):
     return q("select id from episodes where station=:s and day=:day",s=sid,day=day)[0]["id"]
 
 
+def schedule_due(q, now=None):
+    """Use exactly the same station/day lock and unique-key path on every wake."""
+    instant = now if now is not None else datetime.now(timezone.utc)
+    for s in q("select s.* from stations s where exists(select 1 from drops d where d.station=s.id and d.episode is null) order by s.id"):
+        queue(q, s, now=instant)
+
+
+@app.post("/internal/scheduler/wake")
+def scheduler_wake(request: Request, payload: dict):
+    # The cookie-less Cron caller has only this fixed operation; it cannot
+    # request a station, bypass consent, force a future episode or run AI.
+    if not SCHEDULER_SECRET:
+        raise HTTPException(404, "Not found")
+    check(payload == {} and scheduler_signature_valid(
+        SCHEDULER_SECRET, request.headers.get("x-freq-scheduler-timestamp"),
+        request.headers.get("x-freq-scheduler-signature"), time.time(),
+    ), "Scheduler authorization failed")
+    # Consume each signed timestamp at most once, in the same transaction as
+    # scheduling. Failed transactions can safely retry; out-of-order/replayed
+    # signatures are accepted as no-ops. No new table or user record required.
+    stamp = int(request.headers["x-freq-scheduler-timestamp"])
+    with transaction() as q:
+        fresh = q("""insert into service_status(name,updated,status)
+            values ('cron-accepted',:at,'accepted')
+            on conflict(name) do update set updated=excluded.updated,status=excluded.status
+            where service_status.updated < excluded.updated returning name""", at=stamp)
+        if fresh:
+            schedule_due(q)
+    # Station/day uniqueness remains the final episode guard; existing worker
+    # leases are untouched and only the normal worker can claim/render.
+    return {"status": "accepted"}
+
+
 @app.post("/stations/{s}/episodes")
 def broadcast(s: str, u=User):
     with transaction() as q:
         return queue(q, member(q, s, u, True), True)
+
+
+@app.post("/episodes/{e}/retry")
+def retry_episode(e: str, u=User):
+    """Retry the exact failed cassette, even after its local date changes."""
+    with transaction() as q:
+        rows=q("select station from episodes where id=:e",e=e)
+        check(rows)
+        sid=rows[0]["station"]
+        lock_station(q,sid)
+        member(q,sid,u,True)
+        rows=q("select status from episodes where id=:e and station=:s",e=e,s=sid)
+        check(rows)
+        if rows[0]["status"]=="failed":
+            check(q("select 1 from drops where episode=:e limit 1",e=e),"No recordings remain",409)
+            # Retain the episode's actual day and AI-call budget. Duplicate
+            # requests see queued/working/ready and cannot reset its lease.
+            q("update episodes set status='queued',attempts=0,lease=0,revision=revision+1 where id=:e and status='failed'",e=e)
+        return e
 
 
 @app.get("/stations/{s}/episodes")

@@ -5,6 +5,8 @@ hosted request; these guards constrain the incoming boundary before parsing
 multipart content, and keep secret keys on the server.
 """
 
+import hashlib
+import hmac
 import ipaddress
 import re
 import threading
@@ -129,6 +131,23 @@ def hosted_config(env):
     except Exception:
         raise RuntimeError("DATABASE_URL must use postgresql+psycopg with TLS (sslmode=require or stronger)") from None
     return HostedConfig(https_origin(url, "SUPABASE_URL"), https_origin(origin, "PUBLIC_ORIGIN"), db_url, sslmode, service, public)
+
+
+def scheduler_signature_valid(secret, timestamp, signature, now):
+    """Fixed-operation HMAC; no user credentials, station IDs or AI inputs."""
+    if not isinstance(secret, str) or not re.fullmatch(r"[0-9a-f]{64}", secret):
+        return False
+    if not isinstance(timestamp, str) or not re.fullmatch(r"[0-9]{10}", timestamp):
+        return False
+    if not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{64}", signature):
+        return False
+    # Allow a delayed cold-start request, not arbitrary future signatures.
+    age = now - int(timestamp)
+    if not -30 <= age <= 300:
+        return False
+    message = ("freq.scheduler.wake.v1." + timestamp + ".{}").encode("ascii")
+    expected = hmac.new(secret.encode("ascii"), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
 
 
 def storage_headers(key):

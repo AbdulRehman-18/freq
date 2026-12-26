@@ -40,7 +40,8 @@ test("visible real button press/settle, physical plunger, async status, host dis
   await expect(page.getByRole("status")).toContainText("Record an update first.");
 
   await ui(page,"archive-link").click();
-  await expect(page.getByText(/AI processing is not configured on this server/)).toBeVisible();
+  await expect(page.getByText(/AI processing is currently off for new recordings/)).toBeVisible();
+  await expect(page.getByText(/Original voices with available captions, but no spoken host/)).toBeVisible();
   await expect(page.getByRole("heading",{name:"Cassette archive"})).toBeVisible();
   await page.getByRole("button",{name:"Close",exact:true}).click();
   await expect(page.locator("dialog")).not.toBeVisible();

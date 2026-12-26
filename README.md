@@ -211,6 +211,8 @@ For an actual hosted mobile preview, first provision a trusted HTTPS origin and 
 
 To start a stopped local preview without sourcing any hosted credentials, first build the current web client (`sh build.sh`) then run `.venv/bin/python scripts/serve-local.py`. Add `--with-sarvam` only when the owner explicitly wants live AI for consented new drops. The supervisor reads only the Sarvam key, refuses to activate it when prior opted-in pending material exists, and keeps the Supabase config disabled. If the active session preview was started as the temporary job `io.freq.preview.local8000`, stop it with `launchctl remove io.freq.preview.local8000`; this job is not a login item or permanent agent.
 
+For sleeping Free hosting, the [optional Supabase Cron due-work scheduler](docs/RENDER.md#optional-due-work-scheduler-supabase-cron) can wake only for real scheduled broadcasts and durable job recovery. It requires a separately configured runtime secret and explicit activation, not an always-on uptime ping.
+
 ## Optional hosted configuration
 
 For hosted testing, use a dedicated Supabase project:

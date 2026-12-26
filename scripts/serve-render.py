@@ -1,7 +1,7 @@
 """Render Free entrypoint: hosted-only, one HTTP process and one worker.
 
 The secret file is read at runtime, never sourced as shell code. It contains
-only the five allowlisted service values; no environment values are logged.
+only the allowlisted service values; no environment values are logged.
 The immutable static release is built before Git push, not on the 0.1 CPU host.
 """
 import os
@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET_FILE = Path("/etc/secrets/freq-runtime.env")
+SCHEDULER_FILE = Path("/etc/secrets/freq-scheduler.key")
 REQUIRED = frozenset(("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_KEY", "DATABASE_URL"))
 ALLOWED = REQUIRED | {"SARVAM_API_KEY"}
 
@@ -60,7 +61,7 @@ def verify_project_identity(secrets):
         raise ValueError("Hosted Supabase project/session-pooler/credential type mismatch") from None
 
 
-def settings(env, secret_text):
+def settings(env, secret_text, scheduler_text=None):
     # Trust the platform's fixed external URL, never a request Host or
     # X-Forwarded header. A custom origin is deliberately out of this profile.
     if env.get("RENDER") != "true":
@@ -82,7 +83,14 @@ def settings(env, secret_text):
         raise ValueError("Invalid Render PORT") from None
     # Always source the credentials from the runtime file. Do not inherit an
     # accidental build-time value, alternate DB or new Sarvam credential.
-    result = {k: v for k, v in env.items() if k not in ALLOWED and k != "FREQ_ALLOW_HOSTED_MIGRATION"}
+    result = {k: v for k, v in env.items() if k not in ALLOWED and k not in {"FREQ_ALLOW_HOSTED_MIGRATION","FREQ_SCHEDULER_SECRET"}}
+    # A separate runtime secret file avoids touching existing credentials.
+    # Ignore inherited build-time or ordinary environment values.
+    if scheduler_text is not None:
+        scheduler_key = scheduler_text.strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", scheduler_key):
+            raise ValueError("Invalid scheduler key file")
+        result["FREQ_SCHEDULER_SECRET"] = scheduler_key
     secrets = parse_secrets(secret_text)
     verify_project_identity(secrets)
     result.update(secrets)
@@ -174,7 +182,8 @@ def main():
         # synthetic demo or on-disk SQLite is ever started on Render.
         if not (ROOT / "dist/index.html").is_file():
             raise ValueError("Static release missing")
-        config = settings(dict(os.environ), SECRET_FILE.read_text())
+        config = settings(dict(os.environ), SECRET_FILE.read_text(),
+                          SCHEDULER_FILE.read_text() if SCHEDULER_FILE.is_file() else None)
         sys.path.insert(0, str(ROOT))
         from backend.server_security import hosted_config
         if hosted_config(config) is None:

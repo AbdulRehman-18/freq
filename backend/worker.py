@@ -10,7 +10,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
-from .api import clean, convert, langs, obj, purge, queue, promote, stage as save, transaction
+from .api import clean, convert, langs, obj, purge, schedule_due, promote, stage as save, transaction
 
 logger = logging.getLogger(__name__)
 KEY = os.getenv("SARVAM_API_KEY")
@@ -291,8 +291,7 @@ def tick(schedule=True):
         heartbeat(q,time.time())
         q("update episodes set status='failed',lease=0 where status='working' and lease<:t and attempts>=3",t=time.time())
         if schedule:
-            for s in q("select s.* from stations s where exists(select 1 from drops d where d.station=s.id and d.episode is null) order by s.id"):
-                queue(q,s)
+            schedule_due(q)
         rows = q(
             """update episodes set status='working',attempts=attempts+1,lease=:later
          where id=(select id from episodes where status in ('queued','working') and lease<:now and attempts<3 order by day,id limit 1)

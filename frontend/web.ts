@@ -124,7 +124,13 @@ async function api(
       typeof d.detail === "string" ? d.detail : "Request failed. Please try again.", r.status,
     );
   }
-  return path.startsWith("audio/") ? r.blob() : r.json();
+  const contentType=r.headers.get("content-type")||"";
+  if(path.startsWith("audio/")){
+    if(!contentType.toLowerCase().startsWith("audio/"))throw new ApiError("Cassette unavailable. Tap Play to retry.",503);
+    return r.blob();
+  }
+  if(!contentType.toLowerCase().includes("json"))throw new ApiError("The radio server may be starting. Retry in a moment.",503);
+  try{return await r.json();}catch{throw new ApiError("The radio returned an incomplete response. Please retry.",503);}
 }
 // The same checked language profiles drive the server's STT/TTS/translation.
 import languageProfiles from "../shared/languages.json";
@@ -294,6 +300,8 @@ let data: State = {id:"",name:"",stations:[],replies:[]},
   loaded = false,
   pendingSeek: number | undefined,
   owner = false;
+let mediaLoadGeneration=0;
+let mediaStatus:"idle"|"loading"|"ready"|"failed"="idle";
 let stopActiveRecording: (() => void) | undefined;
 let mediaInterruptionEpoch=0;
 function pauseActiveRecording() { stopActiveRecording?.(); }
@@ -304,7 +312,8 @@ const episodes = () => s?.episodes.filter((e) => e.status === "ready") || [];
 const current = () =>
   ep?.parts.find((p) => p.end > audio.currentTime + 0.0001) || ep?.parts.at(-1);
 const duration = () => ep?.parts.at(-1)?.end || 0;
-const busy = () => ["working", "queued"].includes(s?.episodes[0]?.status || "");
+const latestStatus=()=>s?.episodes[0]?.status;
+const busy = () => ["working", "queued"].includes(latestStatus() || "");
 let panelMotion:Animation|undefined, panelMotionSeq=0, closing=false;
 let panelTrail:string[]=[];
 let lockedSignIn = false;
@@ -578,14 +587,19 @@ function setup() {
       if (!ep) return button("record").click();
       // iOS may wait for a user gesture before loading even metadata. If
       // the protected Blob is already attached, play from this exact gesture.
+      if(mediaStatus==="failed"){
+        key="";render(pendingSeek);message("Retrying cassette…");return;
+      }
       if (!audio.getAttribute("src")) return message("Audio is loading");
       if (!audio.paused) return audio.pause();
       const starting=audio.currentTime===0||audio.ended;
-      const playingEpisode=ep.id, interruption=mediaInterruptionEpoch;
-      await audio.play();
-      if(document.hidden||interruption!==mediaInterruptionEpoch||ep?.id!==playingEpisode){
-        audio.pause();return;
+      const playingEpisode=ep.id, interruption=mediaInterruptionEpoch, generation=mediaLoadGeneration;
+      try{await audio.play();}catch{
+        if(generation===mediaLoadGeneration)message("Playback could not start. Tap Play to try again.","error");
+        return;
       }
+      if(generation!==mediaLoadGeneration||ep?.id!==playingEpisode)return;
+      if(document.hidden||interruption!==mediaInterruptionEpoch){audio.pause();return;}
       if(starting)api("episodes/" + playingEpisode + "/listen", {}).catch(() => {});
       root.dataset.mode = "broadcast";
     });
@@ -628,15 +642,18 @@ function setup() {
   });
   button("broadcast").onclick = () =>
     perform(button("broadcast"),async () => {
-      const id = await api(base() + "/episodes", {});
-      eid = "";
+      const station=s?.id,epoch=sessionEpoch;
+      const failed=s?.episodes[0]?.status==="failed"?s.episodes[0].id:undefined;
+      const id = await api(failed?"episodes/"+failed+"/retry":base()+"/episodes", {});
+      if(epoch!==sessionEpoch)return;
+      if(s?.id===station)eid="";
       await refresh();
+      if(epoch!==sessionEpoch||s?.id!==station)return;
       message(
-        !id
-          ? "Record an update first."
-          : id === ep?.id
-            ? "Already broadcast today. New recordings will air tomorrow."
-            : "Preparing your broadcast…",
+        !id ? "Record an update first."
+        : failed ? (id===ep?.id?"Cassette is ready to play.":"Retrying the failed broadcast…")
+        : id===ep?.id ? "Already broadcast today. New recordings will air tomorrow."
+        : "Preparing your broadcast…",
       );
     });
 }
@@ -673,11 +690,9 @@ function update() {
   }
   ui("details").textContent =
     ep && p
-      ? date(ep.day) +
-        " · " +
-        (ep.parts.indexOf(p) + 1) +
-        " of " +
-        ep.parts.length
+      ? mediaStatus==="failed" ? "Audio unavailable · tap Play"
+      : mediaStatus==="loading" ? "Loading cassette…"
+      : date(ep.day) + " · " + (ep.parts.indexOf(p)+1) + " of " + ep.parts.length
       : s?.pending
         ? s.pending + " queued"
         : "Share your first update";
@@ -792,7 +807,9 @@ function render(jump?: number) {
     s
       ? busy()
         ? "Preparing broadcast…"
-        : "Daily broadcast at " + s.alarm + " · " + s.zone
+        : latestStatus()==="failed"
+          ? "Broadcast needs a retry"
+          : "Daily broadcast at " + s.alarm + " · " + s.zone
       : "No station selected",
   );
   button("broadcast").hidden = !owner;
@@ -804,7 +821,9 @@ function render(jump?: number) {
   ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
   root.dataset.broadcastBusy = String(busy());
   ui("schedule-meta").textContent = s
-    ? busy() ? "Mixing today’s episode"
+    ? latestStatus()==="queued" ? "Waiting for the broadcast worker"
+    : latestStatus()==="working" ? "Preparing voice drops and available narration"
+    : latestStatus()==="failed" ? "Couldn’t finish this cassette. Retry when ready."
     : s.pending ? s.pending + " recording" + (s.pending === 1 ? "" : "s") + " queued"
     : "No new recordings queued"
     : "Create a station to begin";
@@ -828,42 +847,36 @@ function render(jump?: number) {
   ui("members").ariaLabel = s ? s.members.length + " station members" : "Station members";
   const next = ep ? ep.id + ep.revision : "";
   if (next !== key) {
-    key = next;
-    loaded = false;
-    pendingSeek = jump;
-    audio.pause();
-    URL.revokeObjectURL(audio.src);
-    audio.removeAttribute("src");
-    audio.load();
-    audio.onloadedmetadata = null;
-    audio.onerror = null;
-    if (ep) {
-      const id = ep.id;
-      run(async () => {
-        let blob: Blob;
-        try {
-          blob = await api("audio/" + id);
-        } catch (e) {
-          if (key === next) key = "";
-          throw e;
-        }
-        if (key !== next) return;
-        const url=URL.createObjectURL(blob);
-        audio.onloadedmetadata = () => {
-          if(key!==next || audio.src!==url) return;
-          loaded=true;
-          if(pendingSeek!==undefined && Number.isFinite(audio.duration))
-            audio.currentTime=clamp(pendingSeek,0,audio.duration);
-          pendingSeek=undefined;
-          update();
-        };
-        audio.onerror = () => {
-          if(key!==next || audio.src!==url) return;
-          loaded=false; key=""; update(); message("This cassette could not be played. Please retry.");
-        };
-        audio.src=url;
-        audio.load();
-      });
+    const generation=++mediaLoadGeneration,epoch=sessionEpoch;
+    key=next;loaded=false;mediaStatus=ep?"loading":"idle";pendingSeek=jump;
+    audio.onloadedmetadata=audio.onerror=null;
+    audio.pause();URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
+    if(ep){
+      const id=ep.id;
+      const currentLoad=()=>epoch===sessionEpoch&&generation===mediaLoadGeneration&&key===next;
+      const fail=()=>{
+        if(!currentLoad())return;
+        loaded=false;mediaStatus="failed";
+        audio.onloadedmetadata=audio.onerror=null;audio.pause();
+        URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
+        update();message("Cassette unavailable. Tap Play to retry.","error");
+      };
+      void(async()=>{
+        try{
+          const blob=await api("audio/"+id);
+          if(!currentLoad())return;
+          const url=URL.createObjectURL(blob);
+          audio.onloadedmetadata=()=>{
+            if(!currentLoad()||audio.src!==url)return;
+            loaded=true;mediaStatus="ready";
+            if(pendingSeek!==undefined&&Number.isFinite(audio.duration))
+              audio.currentTime=clamp(pendingSeek,0,audio.duration);
+            pendingSeek=undefined;update();
+          };
+          audio.onerror=()=>{if(currentLoad()&&audio.src===url)fail();};
+          audio.src=url;audio.load();
+        }catch{fail();}
+      })();
     }
   } else if(jump!==undefined){
     if(loaded) audio.currentTime=jump;
@@ -1209,6 +1222,24 @@ function panel(title: string, back=false) {
       hardware3D.attach(tile, "archive");
     }
     if (grid.childElementCount) append(grid);
+    // A failed older cassette can otherwise be hidden by a newer ready show.
+    // Expose only real failed dates and let the owner retry that exact ID.
+    const failed=s.episodes.filter(e=>e.status==="failed");
+    if(failed.length){
+      say("Unfinished broadcasts");
+      for(const e of failed){
+        if(owner)row(date(e.day)+" · Couldn’t finish","Retry "+date(e.day),async()=>{
+          const epoch=sessionEpoch,station=s?.id;
+          await api("episodes/"+e.id+"/retry",{});
+          if(epoch!==sessionEpoch||s?.id!==station)return;
+          await refresh();
+          if(epoch===sessionEpoch&&s?.id===station&&dialog.open&&dialog.dataset.sheet==="Cassettes"&&!closing)
+            panel("Cassettes");
+          if(epoch===sessionEpoch)message("Broadcast retry requested","success");
+        });
+        else say(date(e.day)+" · Awaiting station owner retry.");
+      }
+    }
   }
   if (title === "My recordings") {
     item("My profile",()=>panel("Profile"),Users);
@@ -1412,17 +1443,16 @@ function recorder(p: Part | undefined, offset: number) {
             }
             send.disabled = discard.disabled = true;
             try {
-              await api(target, f);
-              await refresh();
-              if (active) {
-                close();
-                message(
-                  p
-                    ? "Private reply sent"
-                    : "Recording queued for the next broadcast",
-                  "success",
-                );
-              }
+              const epoch=sessionEpoch;
+              await api(target,f);
+              if(epoch!==sessionEpoch||!active)return;
+              // The upload has a confirmed receipt. A later state-refresh
+              // failure must not pretend the share failed or invite re-upload.
+              close();
+              const saved=p?"Private reply sent":"Recording queued for the next broadcast";
+              message(saved,"success");
+              try{await refresh();}
+              catch{if(epoch===sessionEpoch){connection(true);message(saved+". Reconnecting…","success");}}
             } finally {
               send.disabled = discard.disabled = false;
             }
@@ -1824,7 +1854,7 @@ function showShellSignout(){
 function resumeState(){
   try{
     const r=JSON.parse(localStorage.getItem("freqResume")||"null");
-    if(r&&r.account===data.id&&typeof r.station==="string"&&typeof r.episode==="string"&&Number.isFinite(r.position)&&r.position>=0)return r as {account:string,station:string,episode:string,position:number};
+    if(r&&r.account===data.id&&typeof r.station==="string"&&typeof r.episode==="string"&&Number.isFinite(r.position)&&r.position>=0)return r as {account:string,station:string,episode:string,position:number,revision?:number};
   }catch{/* Storage unavailable or invalid. */}
   return undefined;
 }
@@ -1833,7 +1863,7 @@ function persistResume(force=false){
   if(!force&&Date.now()-lastResumeWrite<3000)return;
   if(ep&&!loaded)return;
   try{
-    localStorage.setItem("freqResume",JSON.stringify({account:data.id,station:s.id,episode:ep?.id||"",position:Math.max(0,Math.min(audio.currentTime||0,duration()))}));
+    localStorage.setItem("freqResume",JSON.stringify({account:data.id,station:s.id,episode:ep?.id||"",revision:ep?.revision??0,position:Math.max(0,Math.min(audio.currentTime||0,duration()))}));
     localStorage.station=s.id;lastResumeWrite=Date.now();
   }catch{/* Private mode storage can be unavailable. */}
 }
@@ -1858,7 +1888,7 @@ function revealRadio(){
 function clearAccount(){
   ++sessionEpoch;++revision;accountIdentity="";loadingAccount=undefined;clearTimeout(pollTimer);pollTimer=0;
   root.dataset.session="boot";notice.remove();notice.textContent="";clearTimeout(timer);
-  pauseActiveRecording();audio.pause();key="";loaded=false;pendingSeek=undefined;
+  pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
   lockedSignIn=false;finishClose(false);
   data={id:"",name:"",stations:[],replies:[]};s=undefined;ep=undefined;sid="";eid="";owner=false;
@@ -1927,7 +1957,7 @@ async function enterAccount(identity:string){
       sid=selected?.id||"";eid="";
       const savedEpisode=!joined&&saved&&saved.station===sid?selected?.episodes.find(e=>e.id===saved.episode&&e.status==="ready"):undefined;
       if(savedEpisode)eid=savedEpisode.id;
-      render(savedEpisode?saved?.position:0);
+      render(savedEpisode&&saved?.revision===savedEpisode.revision?saved.position:0);
       if(auth&&storedInvite())showJoinStation();
       else if(!result.stations.length){if(storedInvite())showJoinStation();else showStationStart();}
       else if(auth&&joined&&!before)showFirstGuide();
@@ -1956,7 +1986,8 @@ async function init(){
       history.replaceState({}, "", location.pathname+location.search);
     }
     const response=await fetch("/config",{cache:"no-store",signal:AbortSignal.timeout(15000)});
-    if(!response.ok)throw new Error("Config unavailable");
+    if(!response.ok||!(response.headers.get("content-type")||"").toLowerCase().includes("json"))
+      throw new ApiError("The radio server may be waking up. This can take about a minute. Try again shortly.",503);
     const config=await response.json();
     if(epoch!==sessionEpoch)return;
     authSubscription?.unsubscribe();authSubscription=undefined;
@@ -1993,6 +2024,11 @@ async function init(){
       localStorage.freqToken ||= crypto.randomUUID();
       await enterAccount("demo:"+localStorage.freqToken);
     }
-  }catch(error){if(epoch===sessionEpoch)showFailure();}
+  }catch(error){
+    if(epoch!==sessionEpoch)return;
+    showFailure(error instanceof ApiError?error.message:
+      error instanceof DOMException&&(error.name==="TimeoutError"||error.name==="AbortError")?
+        "Connection timed out. A sleeping server can take about a minute to wake. Try again shortly.":undefined);
+  }
 }
 void init();

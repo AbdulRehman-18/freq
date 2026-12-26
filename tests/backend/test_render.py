@@ -51,6 +51,16 @@ def test_hosted_settings_never_fallback_or_inherit_old_key():
             launcher.settings(RENDER, bad)
 
 
+def test_scheduler_key_is_optional_runtime_only_and_format_checked():
+    name="FREQ_SCHEDULER_SECRET"
+    dummy="ab"*32
+    assert name not in launcher.settings({**RENDER,name:"discard-inherited"},FAKE)
+    assert launcher.settings(RENDER,FAKE,dummy+"\n")[name]==dummy
+    for malformed in ("", "short", "g"*64, "A"*64):
+        with pytest.raises(ValueError):
+            launcher.settings(RENDER,FAKE,malformed)
+
+
 def test_existing_hosted_schema_gate_is_read_only_and_fails_closed():
     expected={"profiles","schema_migrations"}
     def fixture(*,tables=None,versions=(1,2),schema_grant=False,table_grant=0):
