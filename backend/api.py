@@ -50,7 +50,7 @@ db = create_engine(
 )
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MAX_EPISODE_CLIPS = 24
 MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
@@ -93,7 +93,7 @@ schema = {
     "members": "station text, person text, primary key(station,person)",
     "invites": "token text primary key, station text, expires bigint, remaining integer",
     "drops": "id text primary key, station text, author text, original text, audio text, consent integer, lang text, captions text, episode text, created double precision",
-    "episodes": "id text primary key, station text, day text, status text, audio text, manifest text, attempts integer, lease double precision, revision integer, calls integer, listens integer, sent integer, unique(station,day)",
+    "episodes": "id text primary key, station text, day text, status text, audio text, manifest text, attempts integer, lease double precision, revision integer, calls integer, listens integer, sent integer, edition integer not null default 1, constraint episodes_edition_check check(edition>=1), unique(station,day,edition)",
     "replies": "id text primary key, sender text, recipient text, source text, pos double precision, audio text, created double precision",
     "garbage": "audio text primary key",
 }
@@ -111,6 +111,8 @@ additional_schema = {
     "family_letters": "id text primary key, station text not null references stations(id) on delete cascade, author text not null, version text not null, title text not null, body text not null default '', shared integer not null default 0 check(shared in (0,1)), scan_status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, created double precision not null",
     "localized_drops": "id text primary key, drop_id text not null unique references drops(id) on delete cascade, version text not null, target text not null, status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, audio text, captions text not null default '[]', shared integer not null default 0 check(shared in (0,1)), source_duration double precision not null, created double precision not null",
     "queued_listens": "drop_id text primary key references drops(id) on delete cascade, permission_id text not null, granted double precision not null, expires double precision not null, constraint queued_listens_expiry_check check(expires>granted)",
+    "broadcast_requests": "id text primary key, actor text not null, station text not null references stations(id) on delete cascade, episode text, day text not null, outcome text not null check(outcome in ('created','reused','empty','retried')), created double precision not null",
+    "private_voice_messages": "id text primary key, station text not null references stations(id) on delete cascade, sender text not null, recipient text not null, audio text not null, created double precision not null, duration double precision not null, constraint private_voice_recipient_check check(sender<>recipient), constraint private_voice_duration_check check(duration>=0.1 and duration<=60.1)",
 }
 indexes = [
     "create index if not exists member_person_idx on members(person,station)",
@@ -123,7 +125,44 @@ indexes = [
     "create index if not exists invite_station_idx on invites(station,expires)",
     "create index if not exists staging_expiry_idx on object_staging(expires)",
     "create index if not exists letter_station_idx on family_letters(station,created)",
+    "create index if not exists broadcast_request_actor_idx on broadcast_requests(actor,station,created)",
+    "create index if not exists private_voice_sender_idx on private_voice_messages(sender,created)",
+    "create index if not exists private_voice_recipient_idx on private_voice_messages(recipient,created)",
 ]
+
+
+_EPISODE_COLUMNS=("id","station","day","status","audio","manifest","attempts","lease","revision","calls","listens","sent")
+
+def migrate_local_editions(q):
+    """SQLite cannot drop a table-level UNIQUE constraint. Rebuild only this
+    exact known table transactionally, keeping every existing ID/blob/manifest
+    and revision. No rename of source drops, replies or audio objects."""
+    columns=tuple(r["name"] for r in q("pragma table_info(episodes)"))
+    def unique_keys():
+        result=set()
+        for r in q("pragma index_list(episodes)"):
+            if r["unique"]:
+                # SQLite-generated names only; never interpolate user input.
+                if not re.fullmatch(r"sqlite_autoindex_episodes_[0-9]+",r["name"]):
+                    raise RuntimeError("Unexpected local episode unique index; review before migration")
+                result.add(tuple(c["name"] for c in q("pragma index_info("+r["name"]+")")))
+        return result
+    if columns==_EPISODE_COLUMNS+("edition",):
+        if unique_keys()!={("id",),("station","day","edition")}:
+            raise RuntimeError("Unexpected local edition uniqueness; review before migration")
+        return
+    if columns!=_EPISODE_COLUMNS or unique_keys()!={("id",),("station","day")}:
+        raise RuntimeError("Unexpected local episode schema; review before migration")
+    check(not q("select name from sqlite_master where name='episodes_v8_migration'"),"Interrupted episode migration; review before retry",409)
+    fields=",".join(_EPISODE_COLUMNS)
+    q("create table episodes_v8_migration ("+schema["episodes"]+")")
+    q("insert into episodes_v8_migration ("+fields+",edition) select "+fields+",1 from episodes")
+    if (q("select "+fields+" from episodes except select "+fields+" from episodes_v8_migration limit 1") or
+            q("select "+fields+" from episodes_v8_migration except select "+fields+" from episodes limit 1") or
+            q("select count(*) as n from episodes")[0]!=q("select count(*) as n from episodes_v8_migration")[0]):
+        raise RuntimeError("Local episode migration copy did not match")
+    q("drop table episodes")
+    q("alter table episodes_v8_migration rename to episodes")
 
 
 def init():
@@ -145,10 +184,13 @@ def init():
             if os.getenv("FREQ_ALLOW_HOSTED_MIGRATION") != "1":
                 raise RuntimeError("FREQ schema absent; run the explicit reviewed fresh-project migration")
             q("create schema freq")
-        for table, fields in {**schema, **additional_schema}.items():
+        for table, fields in schema.items():
             q(f"create table if not exists {table} ({fields})")
-            if hosted:
-                q(f"alter table {table} enable row level security")
+            if hosted:q(f"alter table {table} enable row level security")
+        if not hosted:migrate_local_editions(q)
+        for table, fields in additional_schema.items():
+            q(f"create table if not exists {table} ({fields})")
+            if hosted:q(f"alter table {table} enable row level security")
         for index in indexes:
             q(index)
         if hosted:
@@ -165,6 +207,8 @@ def init():
                 q("revoke all on family_letters from service_role")
                 q("revoke all on localized_drops from service_role")
                 q("revoke all on queued_listens from service_role")
+                q("revoke all on broadcast_requests from service_role")
+                q("revoke all on private_voice_messages from service_role")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (3,:at) on conflict do nothing", at=time.time())
@@ -172,6 +216,7 @@ def init():
         q("insert into schema_migrations values (5,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (6,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (7,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (8,:at) on conflict do nothing", at=time.time())
         if hosted:
             verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
@@ -397,7 +442,7 @@ def seed(q, u):
         )
         audio += pcm
     q(
-        "insert into episodes values (:e,:s,:day,'ready',:k,:m,0,0,1,0,0,0)",
+        "insert into episodes(id,station,day,status,audio,manifest,attempts,lease,revision,calls,listens,sent,edition) values (:e,:s,:day,'ready',:k,:m,0,0,1,0,0,0,1)",
         e=e,
         s=s,
         day=str(datetime.now(ZoneInfo("UTC")).date() - timedelta(days=1)),
@@ -488,7 +533,7 @@ def state(u=User):
                 s=sid,
             )[0]["n"]
             s["episodes"] = q(
-                "select id,day,status,manifest,revision from episodes where station=:s order by day desc",
+                "select id,day,edition,status,manifest,revision from episodes where station=:s order by day desc,edition desc,id",
                 s=sid,
             )
             for e in s["episodes"]:
@@ -496,7 +541,7 @@ def state(u=User):
             instant=datetime.fromtimestamp(as_of,timezone.utc)
             today,_=due_broadcast(s,manual=True,now=instant)
             aired=next((e for e in s["episodes"] if e["day"]==today),None)
-            s["today_broadcast"]={k:aired[k] for k in ("id","day","status")} if aired else None
+            s["today_broadcast"]={k:aired[k] for k in ("id","day","edition","status")} if aired else None
             s["next_broadcast"]=next_broadcast_slot(s,{e["day"] for e in s["episodes"]},instant)
             if s["owner"] == u:
                 s["links"] = q(
@@ -509,16 +554,32 @@ def state(u=User):
             "name": q("select name from profiles where id=:u", u=u)[0]["name"],
             "stations": stations,
             "replies": replies(u, q),
+            "private_voices": private_voices(u,q),
             "server_now":as_of,
         }
 
 
 def replies(u, q):
     return q(
-        """select r.id,r.sender,r.recipient,r.pos,r.source,d.episode,d.station,p.name as from_name,b.name as to_name,e.day
+        """select r.id,r.sender,r.recipient,r.pos,r.source,d.episode,d.station,p.name as from_name,b.name as to_name,e.day,e.edition,r.created
     from replies r join profiles p on p.id=r.sender join profiles b on b.id=r.recipient join drops d on d.id=r.source join episodes e on e.id=d.episode join members m on m.station=d.station and m.person=:u where r.sender=:u or r.recipient=:u order by r.created desc""",
         u=u,
     )
+
+
+def private_voices(u,q):
+    # Both parties must remain in the exact station. Neither the owner nor
+    # another family member gets even a message row or count.
+    return q("""select v.id,v.station,v.sender,v.recipient,v.created,v.duration,a.name as from_name,b.name as to_name
+        from private_voice_messages v join profiles a on a.id=v.sender join profiles b on b.id=v.recipient
+        join members sm on sm.station=v.station and sm.person=v.sender
+        join members rm on rm.station=v.station and rm.person=v.recipient
+        where v.sender=:u or v.recipient=:u order by v.created desc,v.id""",u=u)
+
+
+@app.get("/private-voices")
+def direct_voice_inbox(u=User):
+    with transaction(write=False) as q:return private_voices(u,q)
 
 
 @app.get("/replies")
@@ -737,6 +798,8 @@ def remove_member(q,s,p):
           "Member no longer belongs to this station",404)
     q("delete from invites where station=:s",s=s)
     q("delete from family_letters where station=:s and author=:p",s=s,p=p)
+    for voice in q("delete from private_voice_messages where station=:s and (sender=:p or recipient=:p) returning audio",s=s,p=p):
+        purge(q,voice["audio"])
     for reply in q("delete from replies where sender=:p and source in (select id from drops where station=:s) returning audio",s=s,p=p):
         purge(q,reply["audio"])
     for d in q("select * from drops where station=:s and author=:p",s=s,p=p):
@@ -823,9 +886,7 @@ def upload(
         return False
 
     def quota(q):
-        cutoff = time.time() - 3600
-        count = q("select (select count(*) from drops where author=:u and created>:t) + (select count(*) from replies where sender=:u and created>:t) as n", u=u,t=cutoff)[0]["n"]
-        check(count < MAX_DROPS_PER_HOUR, "Recording limit reached. Please try later.", 429)
+        check_voice_quota(q,u)
         if not d:
             count = q("select count(*) as n from drops where station=:s and episode is null", s=s)[0]["n"]
             check(count < MAX_PENDING_STATION, "Station has too many pending recordings", 429)
@@ -892,6 +953,69 @@ def upload(
                 pass
         raise
     return key
+
+
+def check_voice_quota(q,u):
+    cutoff=time.time()-3600
+    count=q("""select (select count(*) from drops where author=:u and created>:t) +
+      (select count(*) from replies where sender=:u and created>:t) +
+      (select count(*) from private_voice_messages where sender=:u and created>:t) as n""",u=u,t=cutoff)[0]["n"]
+    check(count<MAX_DROPS_PER_HOUR,"Recording limit reached. Please try later.",429)
+
+
+@app.post("/stations/{s}/private-voice")
+def send_private_voice(s:str,audio:UploadFile,request_id:Annotated[UUID,Form()],recipient:str=Form(min_length=1,max_length=64),
+                       consent:bool=Form(False),early_listen:bool=Form(False),memory_opt_in:bool=Form(False),u=User):
+    check(recipient!=u,"Choose another station member",422)
+    check(not (consent or early_listen or memory_opt_in),"Private voice notes cannot be processed or shared to the station",422)
+    key=digest(u+str(request_id));target=s+":"+recipient
+    def validate(q):
+        member(q,s,u);member(q,s,recipient)
+    def existing(q):
+        requests=q("select * from upload_requests where id=:k",k=key)
+        voice=q("select station,sender,recipient from private_voice_messages where id=:k",k=key)
+        if requests:
+            check(requests[0]==dict(id=key,actor=u,kind="private_voice",target=target),"Request already used for another recording or recipient",409)
+            check(voice==[dict(station=s,sender=u,recipient=recipient)],"Private voice was deleted",409)
+            return True
+        check(not voice,"Private voice request conflict",409)
+        # Also reject historical pre-ledger upload IDs.
+        check(not q("select 1 from drops where id=:k union all select 1 from replies where id=:k",k=key),"Request already used for another recording",409)
+        return False
+    with transaction(write=False) as q:
+        validate(q)
+        if existing(q):return key
+        check_voice_quota(q,u)
+    raw=audio.file.read(MAX_AUDIO_BYTES+1);check(len(raw)<=MAX_AUDIO_BYTES,"Audio too large",413)
+    pcm=convert(raw);duration=len(pcm)/48000
+    media_key=stage(convert(pcm,True))
+    try:
+        with transaction() as q:
+            if hosted:q("select id from profiles where id=:u for update",u=u)
+            lock_station(q,s);validate(q)
+            if existing(q):purge(q,media_key);return key
+            check_voice_quota(q,u)
+            if not q("insert into upload_requests values(:k,:u,'private_voice',:t) on conflict do nothing returning id",k=key,u=u,t=target):
+                check(existing(q),"Request conflict",409);purge(q,media_key);return key
+            q("insert into private_voice_messages(id,station,sender,recipient,audio,created,duration) values(:k,:s,:u,:r,:a,:t,:d)",k=key,s=s,u=u,r=recipient,a=media_key,t=time.time(),d=duration)
+            promote(q,media_key)
+    except Exception:
+        try:
+            with transaction() as q:
+                if q("select 1 from object_staging where audio=:k",k=media_key):purge(q,media_key)
+        except Exception:pass
+        raise
+    return key
+
+
+@app.delete("/private-voices/{v}")
+def delete_private_voice(v:str,u=User):
+    with transaction() as q:
+        rows=q("select station from private_voice_messages where id=:v and sender=:u",v=v,u=u)
+        check(rows);sid=rows[0]["station"];lock_station(q,sid);member(q,sid,u)
+        deleted=q("delete from private_voice_messages where id=:v and sender=:u and station=:s returning audio",v=v,u=u,s=sid)
+        check(deleted);purge(q,deleted[0]["audio"])
+    clean()
 
 
 def due_broadcast(station_row, manual=False, now=None):
@@ -965,41 +1089,48 @@ def early_listen_setting(d:str,data:EarlyListenSetting,u=User):
         return grant_early_listen(q,d,station_row,time.time())
 
 
-def broadcast_receipt(q,sid,day,eid,outcome,instant=None):
-    """Explicit queue outcome under the same lock as daily uniqueness."""
-    row=q("select status from episodes where id=:e",e=eid) if eid else []
+def broadcast_receipt(q,sid,day,eid,outcome,instant=None,replay=False):
+    """Queue outcome, actual edition and remaining pending under station lock."""
+    row=q("select status,edition,day from episodes where id=:e and station=:s",e=eid,s=sid) if eid else []
     pending=q("select count(*) as n from drops where station=:s and episode is null",s=sid)[0]["n"]
     station_row=q("select * from stations where id=:s",s=sid)[0]
     occupied={r["day"] for r in q("select day from episodes where station=:s",s=sid)}
-    return {"id":eid,"outcome":outcome,"status":row[0]["status"] if row else None,
-            "day":day,"pending":pending,"next_broadcast":next_broadcast_slot(station_row,occupied,instant)}
+    return {"id":eid if row else None,"outcome":outcome,"status":row[0]["status"] if row else None,
+            "edition":row[0]["edition"] if row else None,"day":row[0]["day"] if row else day,"pending":pending,
+            "next_broadcast":next_broadcast_slot(station_row,occupied,instant),"replay":replay}
 
 
-def queue(q,s,manual=False,now=None,receipt=False):
-    sid=s["id"]
-    lock_station(q,sid)
-    # Read schedule after the lock; a concurrent settings edit cannot queue
-    # against stale timezone or alarm values.
+def queue(q,s,manual=False,now=None,receipt=False,allow_extra=False):
+    sid=s["id"];lock_station(q,sid)
     rows=q("select * from stations where id=:s",s=sid)
     if not rows:return
     instant=now if now is not None else datetime.now(timezone.utc)
     day,cutoff=due_broadcast(rows[0],manual,instant)
     result=lambda eid,outcome:broadcast_receipt(q,sid,day,eid,outcome,instant) if receipt else eid
-    rows=q("select id,status from episodes where station=:s and day=:day",s=sid,day=day)
-    if rows:
-        if manual and rows[0]["status"]=="failed":
-            q("update episodes set attempts=0,status='queued',lease=0,revision=revision+1 where id=:e",e=rows[0]["id"])
-            return result(rows[0]["id"],"retried")
-        return result(rows[0]["id"],"reused")
-    if not q("select id from drops where station=:s and episode is null and created<=:cutoff limit 1",s=sid,cutoff=cutoff):
-        return result(None,"empty")
-    e=uid()
-    if q("insert into episodes values (:e,:s,:day,'queued',null,'[]',0,0,1,0,0,0) on conflict do nothing returning id",e=e,s=sid,day=day):
+    todays=q("select id,status,edition from episodes where station=:s and day=:day order by edition desc,id",s=sid,day=day)
+    latest=todays[0] if todays else None
+    # A station may have an old-day worker lease. Do not build an unlimited
+    # backlog of manual episodes while any batch is in flight.
+    active=q("select id from episodes where station=:s and status in ('queued','working') order by day desc,edition desc,id limit 1",s=sid)
+    if active and manual:return result(active[0]["id"],"reused")
+    # The scheduler may catch up the latest missed cutoff on a different day
+    # (as in the original daily policy), but never generates an extra edition.
+    eligible=q("select id from drops where station=:s and episode is null and created<=:cutoff limit 1",s=sid,cutoff=cutoff)
+    if latest:
+        if manual and latest["status"]=="failed" and (not allow_extra or not eligible):
+            q("update episodes set attempts=0,status='queued',lease=0,revision=revision+1 where id=:e",e=latest["id"])
+            return result(latest["id"],"retried")
+        # A failed earlier cassette remains independently retryable in Archive.
+        # Only an explicit new-batch intent can air newly queued voices today.
+        if not manual or not allow_extra or latest["status"] not in ("ready","failed"):return result(latest["id"],"reused")
+    if not eligible:return result(latest["id"],"reused") if latest else result(None,"empty")
+    edition=(latest["edition"]+1) if latest else 1;e=uid()
+    if q("""insert into episodes(id,station,day,status,audio,manifest,attempts,lease,revision,calls,listens,sent,edition)
+             values (:e,:s,:day,'queued',null,'[]',0,0,1,0,0,0,:edition) on conflict do nothing returning id""",e=e,s=sid,day=day,edition=edition):
         q("update drops set episode=:e where id in (select id from drops where station=:s and episode is null and created<=:cutoff order by created,id limit :n)",s=sid,e=e,cutoff=cutoff,n=MAX_EPISODE_CLIPS)
-        # Early listening stops at assignment, even before the worker renders.
         q("delete from queued_listens where drop_id in (select id from drops where episode=:e)",e=e)
         return result(e,"created")
-    existing=q("select id from episodes where station=:s and day=:day",s=sid,day=day)[0]["id"]
+    existing=q("select id from episodes where station=:s and day=:day and edition=:v",s=sid,day=day,v=edition)[0]["id"]
     return result(existing,"reused")
 
 
@@ -1031,15 +1162,37 @@ def scheduler_wake(request: Request, payload: dict):
             where service_status.updated < excluded.updated returning name""", at=stamp)
         if fresh:
             schedule_due(q)
-    # Station/day uniqueness remains the final episode guard; existing worker
+    # Station/day/edition uniqueness remains the final episode guard; existing worker
     # leases are untouched and only the normal worker can claim/render.
     return {"status": "accepted"}
 
 
+class BroadcastIntent(BaseModel):
+    model_config={"extra":"forbid"}
+    request_id:UUID|None=None
+
+
 @app.post("/stations/{s}/episodes")
-def broadcast(s: str, receipt:bool=False, u=User):
+def broadcast(s:str,receipt:bool=False,data:BroadcastIntent|None=None,u=User):
     with transaction() as q:
-        return queue(q, member(q, s, u, True), True, receipt=receipt)
+        # Match upload's lock order; serialize an actor's reused request ID
+        # even if two concurrent calls target different owned stations.
+        if data and data.request_id and hosted:q("select id from profiles where id=:u for update",u=u)
+        lock_station(q,s);station_row=member(q,s,u,True)
+        if not data or not data.request_id:
+            # Old clients did not express an explicit additional-edition intent.
+            return queue(q,station_row,True,receipt=receipt)
+        key=digest("broadcast:"+u+":"+str(data.request_id));instant=datetime.now(timezone.utc)
+        previous=q("select * from broadcast_requests where id=:k",k=key)
+        if previous:
+            row=previous[0];check(row["actor"]==u and row["station"]==s,"Broadcast request already used for another station",409)
+            outcome=broadcast_receipt(q,s,row["day"],row["episode"],row["outcome"],instant,replay=True)
+            return outcome if receipt else outcome["id"]
+        count=q("select count(*) as n from broadcast_requests where actor=:u and station=:s and created>:t",u=u,s=s,t=instant.timestamp()-3600)[0]["n"]
+        check(count<60,"Too many broadcast requests. Please try later.",429)
+        outcome=queue(q,station_row,True,now=instant,receipt=True,allow_extra=True)
+        q("insert into broadcast_requests(id,actor,station,episode,day,outcome,created) values(:k,:u,:s,:e,:day,:outcome,:t)",k=key,u=u,s=s,e=outcome["id"],day=outcome["day"],outcome=outcome["outcome"],t=instant.timestamp())
+        return outcome if receipt else outcome["id"]
 
 
 @app.post("/episodes/{e}/retry")
@@ -1783,7 +1936,7 @@ def archive(s: str, u=User):
     with transaction(write=False) as q:
         member(q, s, u)
         return q(
-            "select day,id from episodes where station=:s and status='ready' order by day desc",
+            "select day,id,edition from episodes where station=:s and status='ready' order by day desc,edition desc,id",
             s=s,
         )
 
@@ -1792,7 +1945,7 @@ def archive(s: str, u=User):
 def episode(e: str, u=User):
     with transaction(write=False) as q:
         rows = q(
-            "select station,status,manifest,revision from episodes where id=:e", e=e
+            "select station,status,manifest,revision,day,edition from episodes where id=:e", e=e
         )
         check(rows)
         member(q, rows[0]["station"], u)
@@ -1842,7 +1995,7 @@ def queued_drop_audio(d:str,u=User):
 def media(key: str, u=User):
     def authorized(q):
         rows = q(
-            "select audio,station from episodes where id=:k and status='ready' union all select r.audio,d.station from replies r join drops d on r.source=d.id where r.id=:k and (r.sender=:u or r.recipient=:u) union all select l.audio,d.station from localized_drops l join drops d on d.id=l.drop_id where l.id=:k and l.status='ready' and (d.author=:u or l.shared=1)",
+            "select audio,station from episodes where id=:k and status='ready' union all select r.audio,d.station from replies r join drops d on r.source=d.id where r.id=:k and (r.sender=:u or r.recipient=:u) union all select l.audio,d.station from localized_drops l join drops d on d.id=l.drop_id where l.id=:k and l.status='ready' and (d.author=:u or l.shared=1) union all select v.audio,v.station from private_voice_messages v join members sm on sm.station=v.station and sm.person=v.sender join members rm on rm.station=v.station and rm.person=v.recipient where v.id=:k and (v.sender=:u or v.recipient=:u)",
             k=key,u=u,
         )
         check(rows and rows[0]["audio"])

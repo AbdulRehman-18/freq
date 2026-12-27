@@ -119,10 +119,37 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
             raise RuntimeError("Unexpected queued-listen permission schema or direct access; review before deployment")
 
 
+    if schema_version>=8:
+        columns=q("select column_name from information_schema.columns where table_schema='freq' and table_name='episodes'")
+        # Exact unique-key column order; the historical (station,day) unique
+        # constraint would otherwise silently prevent supplemental editions.
+        unique=q("""select array_agg(a.attname::text order by k.ord) as names
+          from pg_catalog.pg_constraint c cross join lateral unnest(c.conkey) with ordinality k(attnum,ord)
+          join pg_catalog.pg_attribute a on a.attrelid=c.conrelid and a.attnum=k.attnum
+          where c.conrelid='freq.episodes'::regclass and c.contype='u' group by c.oid""")
+        checks=q("select conname from pg_catalog.pg_constraint where conrelid='freq.episodes'::regclass and contype='c'")
+        if ({r["column_name"] for r in columns}!={"id","station","day","status","audio","manifest","attempts","lease","revision","calls","listens","sent","edition"}
+                or {tuple(r["names"]) for r in unique}!={("station","day","edition")} or not any(r["conname"]=="episodes_edition_check" for r in checks)):
+            raise RuntimeError("Unexpected episode edition schema; review before deployment")
+        private_v8={"broadcast_requests":({"id","actor","station","episode","day","outcome","created"},{"broadcast_requests_outcome_check"}),
+                    "private_voice_messages":({"id","station","sender","recipient","audio","created","duration"},{"private_voice_recipient_check","private_voice_duration_check"})}
+        for name,(fields,required_checks) in private_v8.items():
+            # All interpolated table identifiers come from this immutable list.
+            if name not in expected_tables:raise RuntimeError("Missing v8 private schema")
+            grants=q("select has_table_privilege('service_role','freq."+name+"','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as exposed")
+            policies=q("select policyname from pg_catalog.pg_policies where schemaname='freq' and tablename=:name",name=name)
+            cols=q("select column_name from information_schema.columns where table_schema='freq' and table_name=:name",name=name)
+            constraints=q("select contype,confdeltype,conname from pg_catalog.pg_constraint where conrelid='freq."+name+"'::regclass and (contype in ('p','c') or (contype='f' and confrelid='freq.stations'::regclass))")
+            if (grants[0]["exposed"] or policies or {r["column_name"] for r in cols}!=fields
+                    or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)
+                    or not required_checks<={r["conname"] for r in constraints if r["contype"]=="c"}):
+                raise RuntimeError("Unexpected v8 private message/request schema; review before deployment")
+
+
 def realtime_ready(q):
     """Read-only capability probe; unavailable/extra policies fail closed.
 
-    The optional SQL script owns these three scoped policies and eight triggers (nine on v7).
+    The optional SQL script owns these three scoped policies and eight triggers (nine on v7, ten on v8).
     No FREQ table joins the public realtime publication and no direct grant is
     required. REST remains the data authority if a signal is missed.
     """
@@ -148,6 +175,7 @@ def realtime_ready(q):
       and t.tgfoid=to_regprocedure('freq.realtime_refresh_change()')""")
     names={"freq_refresh_members":"members","freq_refresh_stations":"stations","freq_refresh_drops":"drops","freq_refresh_episodes":"episodes","freq_refresh_replies":"replies","freq_refresh_invites":"invites","freq_refresh_profiles":"profiles","freq_refresh_memory":"story_memory"}
     if q("select to_regclass('freq.queued_listens') is not null as present")[0]["present"]:names["freq_refresh_queued_listens"]="queued_listens"
+    if q("select to_regclass('freq.private_voice_messages') is not null as present")[0]["present"]:names["freq_refresh_private_voices"]="private_voice_messages"
     return len(triggers)==len(names) and all(names.get(r["name"])==r["table_name"] and r["enabled"] in ("O","A") for r in triggers)
 
 
@@ -341,7 +369,7 @@ class RequestGuard:
             return await self.app(scope, receive, secured_send)
 
         is_upload = method == "POST" and (
-            path.startswith("/stations/") and path.endswith("/drops")
+            path.startswith("/stations/") and (path.endswith("/drops") or path.endswith("/private-voice"))
             or path.startswith("/segments/") and path.endswith("/replies")
         )
         is_document = method == "POST" and path.startswith("/stations/") and path.endswith("/letters/scan")

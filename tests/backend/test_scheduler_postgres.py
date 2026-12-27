@@ -311,6 +311,18 @@ def test_private_realtime_routes_only_committed_opaque_user_refreshes(pg):
             clear();db.execute("delete from freq.queued_listens where drop_id='d'");assert sorted(events())==topics(A)
             db.execute("alter table freq.queued_listens disable trigger freq_refresh_queued_listens");assert not realtime_ready(q)
             db.execute("alter table freq.queued_listens enable trigger freq_refresh_queued_listens");assert realtime_ready(q)
+            # v8 private audio events notify only an authorized recipient.
+            db.execute("create table freq.broadcast_requests(id text primary key);alter table freq.broadcast_requests enable row level security;create table freq.private_voice_messages(id text primary key,station text,sender text,recipient text,audio text);alter table freq.private_voice_messages enable row level security;insert into freq.schema_migrations values(8,0)")
+            assert not realtime_ready(q)
+            db.execute(script);assert realtime_ready(q)
+            db.execute("insert into freq.members values ('s',%s)",(B,))
+            clear();db.execute("insert into freq.private_voice_messages values ('p','s',%s,%s,'private-object')",(A,B))
+            assert events()==topics(B)
+            clear();db.execute("delete from freq.private_voice_messages where id='p'");assert events()==topics(B)
+            clear();db.execute("insert into freq.private_voice_messages values ('x','s',%s,%s,'unrelated-object')",(A,C))
+            assert events()==[]
+            db.execute("alter table freq.private_voice_messages disable trigger freq_refresh_private_voices");assert not realtime_ready(q)
+            db.execute("alter table freq.private_voice_messages enable trigger freq_refresh_private_voices");assert realtime_ready(q)
             db.execute("alter table freq.members disable trigger freq_refresh_members");assert not realtime_ready(q)
     finally:
         pg.execute("drop database "+dbname)
@@ -470,4 +482,59 @@ def test_queued_listens_v7_no_backfill_private_grants_and_cascade(pg):
             assert db.execute("select count(*) as n from freq.queued_listens").fetchone()["n"]==1
             db.execute("delete from freq.drops where id='historical-recording'")
             assert not db.execute("select * from freq.queued_listens").fetchall()
+    finally:pg.execute("drop database "+database)
+
+
+def test_editions_private_voices_v8_additive_migration_and_private_grants(pg):
+    import psycopg
+    from psycopg.rows import dict_row
+    from backend.server_security import verify_existing_freq_schema
+    from uuid import uuid4
+    database="freq_editions_"+uuid4().hex[:12];pg.execute("create database "+database)
+    try:
+        with psycopg.connect(host=pg.info.host,port=pg.info.port,user=pg.info.user,dbname=database,autocommit=True,row_factory=dict_row) as db:
+            db.execute("create schema freq")
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status"}
+            for name in sorted(expected):
+                fields="version integer primary key, applied double precision" if name=="schema_migrations" else "id text primary key"
+                if name=="episodes":
+                    fields+=" ,station text,day text,status text,audio text,manifest text,attempts integer,lease double precision,revision integer,calls integer,listens integer,sent integer,unique(station,day)"
+                db.execute(f"create table freq.{name} ({fields});alter table freq.{name} enable row level security")
+            db.execute("revoke all on schema freq from public,anon,authenticated,service_role;revoke all on all tables in schema freq from public,anon,authenticated,service_role")
+            db.execute("insert into freq.schema_migrations values(1,0),(2,0);insert into freq.drops values('fixture-drop');insert into freq.stations values('fixture-station')")
+            for filename in ("memory-v3.sql","private-notes-v4.sql","family-letters-v5.sql","localized-drops-v6.sql","queued-listens-v7.sql"):
+                db.execute((ROOT/"scripts/sql"/filename).read_text())
+            db.execute("insert into freq.episodes values('historic','fixture-station','2030-01-01','ready','fixture-audio','fixture-manifest',1,0,2,3,4,5)")
+            old=db.execute("select * from freq.episodes").fetchone()
+            script=(ROOT/"scripts/sql/editions-private-voices-v8.sql").read_text()
+            db.execute("grant select on freq.queued_listens to service_role")
+            with pytest.raises(psycopg.Error):db.execute(script)
+            db.execute("rollback;revoke select on freq.queued_listens from service_role")
+            assert db.execute("select max(version) as v from freq.schema_migrations").fetchone()["v"]==7
+            db.execute(script);db.execute(script)
+            assert db.execute("select * from freq.episodes").fetchone()==dict(old,edition=1)
+            assert not db.execute("select * from freq.broadcast_requests").fetchall()
+            assert not db.execute("select * from freq.private_voice_messages").fetchall()
+            def q(query,**args):return db.execute(query.replace(":role","%(role)s").replace(":name","%(name)s"),args or None).fetchall()
+            current=expected|{"story_memory","private_notes","family_letters","localized_drops","queued_listens","broadcast_requests","private_voice_messages"}
+            verify_existing_freq_schema(q,current,8)
+            db.execute("insert into freq.episodes(id,station,day,edition) values('second','fixture-station','2030-01-01',2)")
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                db.execute("insert into freq.episodes(id,station,day,edition) values('duplicate','fixture-station','2030-01-01',2)")
+            with pytest.raises(psycopg.errors.CheckViolation):
+                db.execute("insert into freq.episodes(id,station,day,edition) values('invalid','fixture-station','2030-01-01',0)")
+            db.execute("insert into freq.broadcast_requests values('request','a','fixture-station','second','2030-01-01','created',0)")
+            with pytest.raises(psycopg.errors.CheckViolation):db.execute("insert into freq.private_voice_messages values('invalid','fixture-station','a','a','object',0,3)")
+            with pytest.raises(psycopg.errors.CheckViolation):db.execute("insert into freq.private_voice_messages values('invalid','fixture-station','a','b','object',0,61)")
+            db.execute("insert into freq.private_voice_messages values('private','fixture-station','a','b','object',0,3)")
+            for table in ("broadcast_requests","private_voice_messages"):
+                db.execute(f"grant select on freq.{table} to service_role")
+                with pytest.raises(RuntimeError):verify_existing_freq_schema(q,current,8)
+                with pytest.raises(psycopg.Error):db.execute(script)
+                db.execute(f"rollback;revoke select on freq.{table} from service_role")
+                assert not db.execute(f"select has_table_privilege('authenticated','freq.{table}','SELECT') as exposed").fetchone()["exposed"]
+            db.execute(script)
+            db.execute("delete from freq.stations where id='fixture-station'")
+            assert not db.execute("select * from freq.broadcast_requests").fetchall()
+            assert not db.execute("select * from freq.private_voice_messages").fetchall()
     finally:pg.execute("drop database "+database)

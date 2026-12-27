@@ -1161,3 +1161,27 @@ dialog.freq-guide-layer::backdrop{background:transparent;backdrop-filter:none}
 .root [data-ui=queued-player]{width:100%;min-height:44px}
 .root .queued-own-actions{display:grid;gap:8px;padding:10px;border:1px solid #38312a;border-radius:12px}
 .root .queued-own-actions button{min-height:44px}
+
+/* Same physical radio; actual member controls, numbered cassettes and private
+   recipient choices use the existing warm neutral UI system. */
+.root button.member-face{background:none;border:0;padding:0;min-height:44px;min-width:0;box-shadow:none;color:inherit;cursor:pointer;text-align:center}
+.root .schedule-members[data-many=true]{overflow-x:auto;scrollbar-width:none;justify-content:flex-start;overscroll-behavior-x:contain}
+.root .schedule-members[data-many=true] .member-face{flex:0 0 48px;max-width:48px}
+.root .schedule-members[data-many=true]::-webkit-scrollbar{display:none}
+.root .member-face:focus-visible,.root .recipient-pill:focus-visible{outline:2px solid #ffad59;outline-offset:2px;border-radius:12px}
+.root .contribution-row{display:flex;align-items:center;gap:12px;text-align:left;width:100%;min-height:58px;padding:12px;border:1px solid #35312b;background:#161513;border-radius:12px;color:#f4efe6}
+.root .contribution-row>svg{flex:none;color:#ffac61}
+.root .contribution-copy{display:grid;flex:1;min-width:0;gap:4px;overflow-wrap:anywhere}
+.root .contribution-copy small{color:#bdb6ab;font-size:12px}
+.root .member-contributions{display:grid;gap:8px}
+.root .member-directory-row{gap:8px;min-height:44px}
+.root .member-directory-link{flex:1;text-align:left;min-width:0;overflow-wrap:anywhere;min-height:44px}
+.root .recipient-pills{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 8px}
+.root .recipient-pill{display:flex;align-items:center;gap:9px;min-height:44px;border:1px solid #423c35;background:#191715;border-radius:24px;color:#f4efe6;padding:6px 13px 6px 7px;max-width:100%}
+.root .recipient-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.root .recipient-pill .avatar{width:30px;height:30px;margin:0;flex:none}
+.root .recipient-pill[aria-pressed=true]{border-color:#f49b4b;background:#3b2919;color:#ffd8b2}
+.root .record-mode-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0;width:100%}
+.root .record-mode-actions>button{min-height:46px;height:46px;padding:6px 7px;gap:5px;font-size:12px;line-height:1.2;text-align:center}
+.root .record-mode-actions>button:only-child{grid-column:1/-1}
+.root .record-mode-actions>button svg{flex:none;width:15px;height:15px}

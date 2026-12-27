@@ -58,12 +58,13 @@ type Part = Person & {
 type Episode = {
   day: string;
   id: string;
+  edition?:number;
   revision: number;
   status: string;
   parts: Part[];
 };
 type QueuedVoice={id:string;author:string;name:string;created:number;expires:number};
-type BroadcastReceipt={id:string|null;outcome:"created"|"reused"|"empty"|"retried";status:string|null;day:string;pending:number;next_broadcast:BroadcastSlot};
+type BroadcastReceipt={id:string|null;edition?:number|null;replay?:boolean;outcome:"created"|"reused"|"empty"|"retried";status:string|null;day:string;pending:number;next_broadcast:BroadcastSlot};
 type Station = Person & {
   owner: string;
   freq: string;
@@ -75,7 +76,7 @@ type Station = Person & {
   pending: number;
   drops: { id: string; created: number; episode: string|null; lang?:string; consent?: number; memory_enabled?:number; memory_category?:string|null; private_note_version?:string|null;early_listen_expires?:number|null }[];
   early_listens?:QueuedVoice[];
-  today_broadcast?:{id:string;day:string;status:string}|null;
+  today_broadcast?:{id:string;day:string;edition?:number;status:string}|null;
   links: { token: string; remaining: number; expires?:number }[];
   next_broadcast?:BroadcastSlot;
 };
@@ -97,12 +98,15 @@ type Letter = {
   from_name: string;
   to_name: string;
   day: string;
+  edition?:number;
+  created?:number;
   pos: number;
   episode: string;
   source: string;
   station: string;
 };
-type State = Person & { stations: Station[]; replies: Letter[]; server_now?:number };
+type PrivateVoice={id:string;station:string;sender:string;recipient:string;from_name:string;to_name:string;created:number;duration:number};
+type State = Person & { stations: Station[]; replies: Letter[]; private_voices?:PrivateVoice[]; server_now?:number };
 const form = (key: string, value: string) => {
   const f = new FormData();
   f.set(key, value);
@@ -123,6 +127,9 @@ let coachLanguages:string[]=[];
 let coachFixture=false;
 let stopActiveCoach:(()=>void)|undefined;
 let stopQueuedPreview:(()=>void)|undefined;
+let stopDirectPreviews:(()=>void)|undefined;
+let memberVoiceId:string|undefined,privateRecipientId:string|undefined;
+const broadcastIntents=new Map<string,string>();
 class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -355,7 +362,7 @@ const current = () =>
   ep?.parts.find((p) => p.end > audio.currentTime + 0.0001) || ep?.parts.at(-1);
 const duration = () => ep?.parts.at(-1)?.end || 0;
 const latestStatus=()=>s?.episodes[0]?.status;
-const busy = () => ["working", "queued"].includes(latestStatus() || "");
+const busy = () => !!s?.episodes.some(e=>e.status==="working"||e.status==="queued");
 let panelMotion:Animation|undefined, panelMotionSeq=0, closing=false;
 let panelTrail:string[]=[];
 let lockedSignIn = false;
@@ -395,7 +402,7 @@ function animatePanel(from:Keyframe,to:Keyframe,ms:number,done?:()=>void){
 }
 function close(immediate=false){
   if(lockedSignIn)return;
-  stopActiveCoach?.();stopQueuedPreview?.();
+  stopActiveCoach?.();stopQueuedPreview?.();stopDirectPreviews?.();
   if(immediate||!dialog.open||reducedMotion()){finishClose(!immediate);return;}
   if(closing)return;
   const c=getComputedStyle(dialog),from={transform:c.transform,opacity:c.opacity};
@@ -694,18 +701,22 @@ function setup() {
     perform(button("broadcast"),async () => {
       if(!s)return;
       const station=s.id,epoch=sessionEpoch,zone=s.zone;
-      const failed=s.episodes[0]?.status==="failed"?s.episodes[0].id:undefined;
-      const result=await api(failed?"episodes/"+failed+"/retry":base()+"/episodes?receipt=true",{});
+      const failed=!s.pending&&s.episodes[0]?.status==="failed"?s.episodes[0].id:undefined;
+      const nonce=broadcastIntents.get(station)||crypto.randomUUID();broadcastIntents.set(station,nonce);
+      let result:any;
+      try{result=await api(failed?"episodes/"+failed+"/retry":base()+"/episodes?receipt=true",failed?{}:{request_id:nonce});}
+      catch(error){if(error instanceof ApiError&&error.status<500)broadcastIntents.delete(station);throw error;}
+      broadcastIntents.delete(station);
       if(epoch!==sessionEpoch||s?.id!==station)return;
       const receipt:BroadcastReceipt|undefined=result&&typeof result==="object"&&"outcome" in result?result:undefined;
       const describe=()=>{
         if(failed)return "Broadcast retry requested. The existing cassette will be updated when ready.";
         if(!receipt)return result?"Broadcast requested. Check the cassette status.":"Record an update first.";
         if(receipt.outcome==="empty")return "Record an update first.";
-        if(receipt.outcome==="created"||receipt.outcome==="retried")return "Preparing your broadcast…";
-        if(receipt.status!=="ready")return "Today's broadcast is already being prepared.";
-        const queued=receipt.pending;
-        return "Today's cassette has already aired."+(queued?" "+queued+" recording"+(queued===1?"":"s")+" queued for "+slotText(receipt.next_broadcast,zone)+". Open queued voices to see what's available now.":"");
+        if(receipt.outcome==="created"&&!receipt.id&&receipt.replay)return "That earlier request is already recorded; its cassette is no longer available.";
+        if(receipt.outcome==="created"||receipt.outcome==="retried")return "Preparing broadcast"+(receipt.edition&&receipt.edition>1?" " +receipt.edition:"" )+"…"+(receipt.pending?" More voices remain queued for another batch.":"");
+        if(receipt.status!=="ready")return "A broadcast is already being prepared. New voices can air when it finishes.";
+        return "Today's cassette is ready."+(receipt.pending?" "+receipt.pending+" queued. Tap Broadcast now for another batch.":"");
       };
       // A receipt confirms the request even if the independent state read fails.
       message(describe(),"success");
@@ -855,6 +866,7 @@ function digits(f: string) {
 function slotText(slot:BroadcastSlot|undefined,zone:string){
   return validSlot(slot)?date(slot.day)+" · "+slot.local_time+" ("+zone+")":"the next scheduled slot";
 }
+function editionLabel(e:{day:string;edition?:number}){return date(e.day)+(e.edition?" · Show "+e.edition:"");}
 function renderSchedule(){
   const alarm=ui("alarm"),slot=s?.next_broadcast;
   const description=!s?"No station selected":busy()?"Preparing broadcast…":latestStatus()==="failed"?"Broadcast needs a retry":
@@ -894,8 +906,9 @@ function render(jump?: number) {
           return rank(a)-rank(b);
         })
       : [...s.members];
-    for (const person of cast.slice(0, 3)) {
-      const face = el("span", "", "member-face");
+    ui("schedule-members").dataset.many=String(cast.length>3);
+    for (const person of cast) {
+      const face = action("",()=>{memberVoiceId=person.id;panel("Member contributions");},undefined,"member-face");
       const image = el("i", initial(person.name), "member-avatar");
       const art = fictional ? person.name === "Mum" ? 1 : person.name === "Dad" ? 2 : person.id === data.id ? 3 : 0 : 0;
       if (art) {
@@ -909,7 +922,7 @@ function render(jump?: number) {
       const queued=person.has_pending===true;
       if(queued){face.append(el("small","Queued","member-queued"));face.dataset.pending="true";}
       face.title=label+(queued?" · Shared voice drop queued":"")+(art?" · illustrative demo avatar":"");
-      face.setAttribute("aria-label",label+(queued?", voice drop queued":""));
+      face.setAttribute("aria-label","Open "+label+" contributions"+(queued?", voice drop queued":""));
       ui("schedule-members").append(face);
     }
   }
@@ -918,7 +931,7 @@ function render(jump?: number) {
   button("broadcast").hidden = !owner;
   button("broadcast").disabled = busy();
   button("broadcast").textContent =
-    s?.episodes[0]?.status === "failed" ? "Retry broadcast" : s?.today_broadcast?.status==="ready"?"Today's cassette":"Broadcast now";
+    s?.pending?"Broadcast now":s?.episodes[0]?.status === "failed" ? "Retry broadcast" : s?.today_broadcast?.status==="ready"?"Today's cassette":"Broadcast now";
   digits(s?.freq || "");
   ui("lcd-station").textContent = s?.name || "Choose a station";
   ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
@@ -942,7 +955,7 @@ function render(jump?: number) {
   }
   ui("tape-name").textContent = ep ? s!.name : "Blank tape";
   ui("tapefoot").textContent = ep ? clock(duration()) : "—";
-  ui("cassette-date").textContent = ep ? date(ep.day) : "No cassette loaded";
+  ui("cassette-date").textContent = ep ? editionLabel(ep) : "No cassette loaded";
   const cassetteLength=ui("cassette-length");
   cassetteLength.textContent=ep?clock(duration())+" • "+ep.parts.length+(ep.parts.length===1?" segment":" segments"):"—";
   if(ep){
@@ -957,14 +970,14 @@ function render(jump?: number) {
   if(!newer.hidden&&latest&&s){
     if(newer.dataset.episode!==latest.id){
       newer.dataset.episode=latest.id;const go=action("Open",()=>{if(s&&episodes()[0])select(s.id,episodes()[0].id);},ChevronRight,"new-cassette-open");go.setAttribute("aria-label","Open newest cassette");
-      newer.replaceChildren(el("span","New cassette ready · "+date(latest.day)),go);
+      newer.replaceChildren(el("span","New cassette ready · "+editionLabel(latest)),go);
     }
   }else{delete newer.dataset.episode;newer.replaceChildren();}
   button("record").disabled = !s;
   button("eject").disabled = !s;
   button("archive-link").disabled = !s;
   button("door").disabled = !s;
-  button("door").ariaLabel=ep?"Browse cassettes · "+s!.name+" · "+date(ep.day):"Browse cassettes";
+  button("door").ariaLabel=ep?"Browse cassettes · "+s!.name+" · "+editionLabel(ep):"Browse cassettes";
   ui("members").ariaLabel = s ? s.members.length + " station members" : "Station members";
   const next = ep ? ep.id + ep.revision : "";
   if (next !== key) {
@@ -1014,10 +1027,13 @@ async function refresh(invalidated=false,foregroundOnly=false) {
   if (n === revision && epoch===sessionEpoch && (!foregroundOnly||canUpdate())) {
     if(auth&&result.id!==accountIdentity)throw new ApiError("Your sign-in changed. Please sign in again.",401);
     const previous = s?.id;
+    const seen=new Set([...(data.private_voices||[]).map(v=>v.id),...data.replies.map(v=>v.id)]);
+    const newest=[...(result.private_voices||[]).filter(v=>v.recipient===result.id),...result.replies.filter(v=>v.sender!==result.id)].filter(v=>!seen.has(v.id))[0];
     data = result;recordServerClock(result);
     if(setupDone) render();
     if (previous && previous !== s?.id && dialog.open) close(true);
     else if(dialog.open)panelStateRefresh?.(invalidated);
+    if(newest&&root.dataset.session==="ready"&&!document.hidden&&root.dataset.recording!=="true")message("New private voice from "+newest.from_name,"info");
   }
 }
 async function remove(path: string, question: string, title: string) {
@@ -1241,61 +1257,85 @@ function panel(title: string, back=false) {
   if (title === "Inbox") {
     audio.pause();
     const list=el("div","","reply-live-list");
-    const cards=new Map<string,{card:HTMLElement;player:HTMLAudioElement;url?:string;signature:string}>();
+    type Entry={id:string;station:string;sender:string;from_name:string;to_name:string;created?:number;day?:string;edition?:number;pos?:number;source?:string;episode?:string;duration?:number;direct:boolean};
+    const cards=new Map<string,{card:HTMLElement;player:HTMLAudioElement;url?:string;signature:string;direct:boolean;generation:number;load?:HTMLButtonElement}>();
     let active=true;
-    const dispose=(id:string)=>{const existing=cards.get(id);if(!existing)return;cards.delete(id);existing.player.pause();existing.player.removeAttribute("src");existing.player.load();if(existing.url)URL.revokeObjectURL(existing.url);existing.card.remove();};
-    cleanup=()=>{active=false;for(const id of Array.from(cards.keys()))dispose(id);};
-    say("Voice replies are shared only with their sender and recipient.");append(list);
-    const empty=el("div","","editorial-empty");const emblem=el("span","","empty-emblem");emblem.append(icon(Reply,31));
-    empty.append(emblem,el("strong","No private replies yet."),el("p","Reply while listening to a family member’s recording."),action("Back to radio",()=>close(),Radio,"secondary"));
+    const clearMedia=(record:typeof cards extends Map<string,infer V>?V:never)=>{++record.generation;record.player.pause();record.player.removeAttribute("src");record.player.load();if(record.url)URL.revokeObjectURL(record.url);record.url=undefined;if(record.direct){record.player.hidden=true;if(record.load)record.load.hidden=false;}};
+    const dispose=(id:string)=>{const existing=cards.get(id);if(!existing)return;cards.delete(id);clearMedia(existing);existing.card.remove();};
+    stopDirectPreviews=()=>{for(const c of cards.values())if(c.direct)clearMedia(c);};
+    cleanup=()=>{active=false;for(const id of Array.from(cards.keys()))dispose(id);stopDirectPreviews=undefined;};
+    say("Private voice notes and replies are available only to their sender and recipient.");
+    if(s&&s.members.some(m=>m.id!==data.id))append(action("New private voice note",()=>{privateRecipientId=undefined;panel("Private voice note");},Mic,"primary"));
+    append(list);
+    const empty=el("div","","editorial-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(Reply,31));
+    empty.append(emblem,el("strong","No private replies yet."),el("p","Send a private voice note or reply to a family recording."),action("Back to radio",()=>close(),Radio,"secondary"));
     const renderReplies=()=>{
       if(!active||!list.isConnected)return;
-      const incoming=new Set(data.replies.map(r=>r.id));
-      for(const id of Array.from(cards.keys()))if(!incoming.has(id))dispose(id);
-      if(!data.replies.length){if(!empty.isConnected)list.append(empty);return;}
-      empty.remove();
-      for(const [index,r] of data.replies.entries()){
-        const signature=JSON.stringify([r.sender,r.to_name,r.from_name,r.day,r.pos,r.source,r.episode,r.station]);
-        let existing=cards.get(r.id);
-        if(existing&&existing.signature!==signature){dispose(r.id);existing=undefined;}
+      const entries:Entry[]=[...data.replies.map(v=>({...v,direct:false})),...(data.private_voices||[]).map(v=>({...v,direct:true}))].sort((a:Entry,b:Entry)=>(b.created||Date.parse(b.day||"")/1000||0)-(a.created||Date.parse(a.day||"")/1000||0)||b.id.localeCompare(a.id));
+      const incoming=new Set(entries.map(r=>r.id));for(const id of Array.from(cards.keys()))if(!incoming.has(id))dispose(id);
+      if(!entries.length){if(!empty.isConnected)list.append(empty);return;}empty.remove();
+      for(const [index,r] of entries.entries()){
+        const signature=JSON.stringify(r);let existing=cards.get(r.id);if(existing&&existing.signature!==signature){dispose(r.id);existing=undefined;}
         if(!existing){
-          const player=el("audio");player.controls=true;player.preload="metadata";
+          const player=el("audio");player.controls=true;player.preload="metadata";player.hidden=r.direct;
           const card=el("div","","reply-card"),head=el("div","","reply-head"),person=r.sender===data.id?r.to_name:r.from_name,copy=el("div","","reply-copy");
-          copy.append(el("strong",(r.sender===data.id?"To ":"From ")+person),el("small",date(r.day)+" · Private voice reply"));head.append(el("i",initial(person),"avatar"),copy);
-          const link=action("Original moment · "+clock(r.pos),()=>{
-            const part=data.stations.find(x=>x.id===r.station)?.episodes.find(x=>x.id===r.episode)?.parts.find(x=>x.id===r.source);
-            if(part)select(r.station,r.episode,part.start+r.pos);else message("Source unavailable");
-          },Reply,"reply-link");
-          card.append(head,player,link);
-          if(r.sender===data.id)card.append(action("Delete sent reply",()=>remove("replies/"+r.id,"Delete this private reply for both listeners? Downloaded copies cannot be recalled.","Inbox"),Trash2,"reply-link"));
-          const stored={card,player,signature,url:undefined as string|undefined};cards.set(r.id,stored);existing=stored;
-          void (async()=>{try{const blob=await api("audio/"+r.id);if(active&&cards.get(r.id)===stored){stored.url=URL.createObjectURL(blob);player.src=stored.url;}}catch(error){if(active&&cards.get(r.id)===stored)message(error instanceof Error?error.message:"Private reply unavailable","error");}})();
+          const when=r.direct&&r.created?new Date(r.created*1000).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:data.stations.find(x=>x.id===r.station)?.zone||"UTC"}):r.day?editionLabel({day:r.day,edition:r.edition}):"";
+          copy.append(el("strong",(r.sender===data.id?"To ":"From ")+person),el("small",when+" · "+(r.direct?"Private voice note · "+clock(r.duration||0):"Private voice reply")));head.append(el("i",initial(person),"avatar"),copy);card.append(head);
+          const stored={card,player,signature,url:undefined as string|undefined,direct:r.direct,generation:0,load:undefined as HTMLButtonElement|undefined};cards.set(r.id,stored);existing=stored;
+          const load=async(explicit=false)=>{const generation=++stored.generation;try{const blob=await api("audio/"+r.id);if(active&&cards.get(r.id)===stored&&stored.generation===generation&&(!explicit||(!document.hidden&&!hostBackground))){stored.url=URL.createObjectURL(blob);player.src=stored.url;player.hidden=false;if(stored.load)stored.load.hidden=true;if(explicit)try{await player.play();}catch{message("Tap Play to listen.");}}}catch(error){if(active&&cards.get(r.id)===stored)message(error instanceof Error?error.message:"Private audio unavailable","error");}};
+          player.onplay=()=>{audio.pause();for(const c of cards.values())if(c!==stored)c.player.pause();};
+          if(r.direct){const listen=action("Listen privately",()=>load(true),Play,"secondary");listen.setAttribute("aria-label","Listen privately to "+person);stored.load=listen;card.append(listen,player);}
+          else {card.append(player,action("Original moment · "+clock(r.pos||0),()=>{const part=data.stations.find(x=>x.id===r.station)?.episodes.find(x=>x.id===r.episode)?.parts.find(x=>x.id===r.source);if(part)select(r.station,r.episode,part.start+(r.pos||0));else message("Source unavailable");},Reply,"reply-link"));void load();}
+          if(r.sender===data.id)card.append(action(r.direct?"Delete sent voice":"Delete sent reply",()=>remove((r.direct?"private-voices/":"replies/")+r.id,"Delete this private message for both listeners? Downloaded copies cannot be recalled.","Inbox"),Trash2,"reply-link"));
         }
-        // The stable card/audio node survives unrelated refreshes and new
-        // arrivals. Only revoked/changed replies are disposed; never autoplay.
         if(list.children[index]!==existing.card)list.insertBefore(existing.card,list.children[index]||null);
       }
     };
     renderReplies();panelStateRefresh=renderReplies;
   }
   if (!s) return;
+  if(title==="Member contributions"){
+    const person=s.members.find(m=>m.id===memberVoiceId);if(!person){say("This member is no longer in the station.");return;}
+    const stationId=s.id,who=person.id;const name=who===data.id?"Your voice drops":person.name+"’s voice drops";
+    heading.textContent=name;say("Listen to the recorded moments this member has shared in your station’s cassettes.");
+    const list=el("div","","member-contributions");let n=0;
+    for(const e of episodes())for(const part of e.parts.filter(p=>p.author===who)){
+      const card=action("",()=>select(stationId,e.id,part.start),undefined,"contribution-row");
+      const text=el("span","","contribution-copy");text.append(el("strong",editionLabel(e)),el("small",clock(part.start)+" in cassette · "+clock(part.end-part.start)+" voice drop"));
+      card.append(icon(CassetteTape,22),text,icon(ChevronRight,18));card.setAttribute("aria-label","Open "+person.name+" voice · "+editionLabel(e)+" · "+clock(part.start));list.append(card);n++;
+    }
+    if(!n)say("No shared cassette contributions yet.");else append(list);
+    const grants=(s.early_listens||[]).filter(v=>v.author===who&&v.expires>serverTime());
+    if(person.has_pending){say(grants.length?grants.length+" queued voice drop"+(grants.length===1?" is":"s are")+" available for early listening.":who===data.id?"Your newly shared voices are queued.":"This member has a queued recording; early listening depends on their choice.");
+      if(grants.length||who===data.id)item("View queued voices",()=>panel("Queued voice drops"),AudioLines);}
+    if(who!==data.id)primary("Send private voice note",()=>{privateRecipientId=who;panel("Private voice note");},Mic);
+    const signature=()=>JSON.stringify([s?.id,s?.members.find(m=>m.id===who),s?.episodes.map(e=>[e.id,e.revision,e.status]),s?.early_listens?.filter(v=>v.author===who)]);const before=signature();
+    panelStateRefresh=()=>{if(signature()!==before&&dialog.dataset.sheet===title&&!closing)panel(title,true);};return;
+  }
+  if(title==="Private voice note"){
+    say("Choose one family member. Only you and that recipient can hear this note; it is never part of a broadcast or sent to AI.");
+    const picks=el("div","","recipient-pills"),people=s.members.filter(m=>m.id!==data.id);
+    if(!people.some(m=>m.id===privateRecipientId))privateRecipientId=undefined;
+    const go=action("Continue to record",()=>{if(s?.members.some(m=>m.id===privateRecipientId&&m.id!==data.id))panel("Record private voice");},Mic,"primary");
+    const choose=(id:string)=>{privateRecipientId=id;for(const b of picks.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.recipient===id));go.disabled=false;};
+    for(const person of people){const pill=action("",()=>choose(person.id),undefined,"recipient-pill");pill.dataset.recipient=person.id;pill.setAttribute("aria-pressed",String(person.id===privateRecipientId));pill.setAttribute("aria-label","Recipient "+person.name);pill.append(el("i",initial(person.name),"avatar"),el("span",person.name));picks.append(pill);}
+    go.disabled=!privateRecipientId;if(!people.length)say("Invite another family member before sending a private voice note.");append(picks,go);return;
+  }
+  if(title==="Record private voice"){
+    const person=s.members.find(m=>m.id===privateRecipientId&&m.id!==data.id);if(!person){say("Choose a current station member first.");item("Choose recipient",()=>panel("Private voice note"),Users);return;}
+    audio.pause();recorder(undefined,0,person);return;
+  }
   if (title === "Members") {
     const memberSignature=()=>JSON.stringify([s?.id,s?.members.map(m=>[m.id,m.name,m.has_pending]),owner]);
     const before=memberSignature();panelStateRefresh=()=>{if(dialog.dataset.sheet===title&&memberSignature()!==before&&!closing){const y=dialog.scrollTop;panel(title,true);dialog.scrollTop=y;}};
     for (const p of s.members) {
-      if (owner && p.id !== data.id)
-        row(p.name+(p.has_pending?" · Queued":""), "Remove", () =>
-          remove(
-            base() + "/members/" + p.id,
-            "Remove member and their recordings?",
-            title,
-          ),
-        );
-      else say(p.name + (p.id === s.owner ? " · Host" : "")+(p.has_pending?" · Queued":""));
+      const entry=el("div","","row item member-directory-row"),open=action(p.name+(p.id===s.owner?" · Host":"")+(p.has_pending?" · Queued":""),()=>{memberVoiceId=p.id;panel("Member contributions");},undefined,"member-directory-link");entry.append(open);
+      if(owner&&p.id!==data.id)entry.append(action("Remove",()=>remove(base()+"/members/"+p.id,"Remove this member, their recordings and private voice notes involving them?",title)));
+      append(entry);
     }
     if (owner) primary("Invite family", () => panel("Invite family"), UserPlus);
     else item("Leave station",async()=>{
-      if(!s||owner||!confirm("Leave this station? Your recordings and sent replies in this station will be removed, affected shows rebuilt, and older invite links revoked."))return;
+      if(!s||owner||!confirm("Leave this station? Your recordings and private voice notes involving you in this station will be removed, affected shows rebuilt, and older invite links revoked."))return;
       const id=s.id;await api("stations/"+id+"/membership",undefined,"DELETE");await refresh();close(true);
       if(s)revealRadio();else showStationStart();
       message("You left the station");
@@ -1357,7 +1397,7 @@ function panel(title: string, back=false) {
   if(title==="Queued voice drops"){
     const stationId=s.id,epoch=sessionEpoch;let active=true,generation=0,mediaUrl="",selected="",loading=false;
     const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
-    say("Your station keeps one cassette per day. Authors can separately let station members listen before the next scheduled broadcast.");
+    say("Your station has a daily scheduled cassette. The owner can broadcast another batch today. Authors can separately allow early listening.");
     const nextSlot=el("p","","queued-slot"),summary=el("p","","memory-status"),contributors=el("p","","queued-contributors"),list=el("div","","queued-list");summary.setAttribute("role","status");
     const player=el("audio");player.controls=true;player.preload="metadata";player.hidden=true;player.dataset.ui="queued-player";
     const nowPlaying=el("p","","queued-playing");nowPlaying.setAttribute("role","status");
@@ -1427,12 +1467,12 @@ function panel(title: string, back=false) {
     const grid = el("div", "", "archive-grid");
     for (const e of episodes()) {
       const tile = action("", () => select(s!.id, e.id), undefined, "archive-tile");
-      tile.setAttribute("aria-label", "Open cassette " + date(e.day) + " · " + s.name);
+      tile.setAttribute("aria-label", "Open cassette " + editionLabel(e) + " · " + s.name);
       tile.classList.toggle("archive-current", e === ep);
       const printed = el("span", "", "archive-print");
       printed.append(
         el("strong", new Date(e.day + "T12:00:00").toLocaleDateString("en-GB", {day:"numeric",month:"short"}).toUpperCase(), "archive-date"),
-        el("span", s.name, "archive-label")
+        el("span", s.name+(e.edition?" · Show "+e.edition:""), "archive-label")
       );
       const duration = el("span", clock(e.parts.at(-1)?.end || 0), "archive-duration");
       const play = el("span", "", "archive-play");
@@ -1440,7 +1480,7 @@ function panel(title: string, back=false) {
       play.append(icon(e === ep ? Check : Play, 18));
       tile.append(printed, duration, play);
       // Keep the complete actual metadata available to assistive technology.
-      tile.setAttribute("aria-label", "Open cassette " + date(e.day) + " · " + s.name + " · " + clock(e.parts.at(-1)?.end || 0) + " · " + e.parts.length + " segments" + (e === ep ? " · loaded" : ""));
+      tile.setAttribute("aria-label", "Open cassette " + editionLabel(e) + " · " + s.name + " · " + clock(e.parts.at(-1)?.end || 0) + " · " + e.parts.length + " segments" + (e === ep ? " · loaded" : ""));
       grid.append(tile);
       hardware3D.attach(tile, "archive");
     }
@@ -1448,14 +1488,14 @@ function panel(title: string, back=false) {
     if(ep)append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));
     // A failed older cassette can otherwise be hidden by a newer ready show.
     // Expose only real failed dates and let the owner retry that exact ID.
-    const archiveSignature=()=>JSON.stringify([s?.id,s?.name,s?.pending,s?.episodes.map(e=>[e.id,e.revision,e.status,e.day])]);
+    const archiveSignature=()=>JSON.stringify([s?.id,s?.name,s?.pending,s?.episodes.map(e=>[e.id,e.revision,e.status,e.day,e.edition])]);
     const before=archiveSignature();
     panelStateRefresh=()=>{if(dialog.dataset.sheet===title&&archiveSignature()!==before&&!closing){const y=window.scrollY;panel(title,true);window.scrollTo({top:y,behavior:"auto"});}};
     const failed=s.episodes.filter(e=>e.status==="failed");
     if(failed.length){
       say("Unfinished broadcasts");
       for(const e of failed){
-        if(owner)row(date(e.day)+" · Couldn’t finish","Retry "+date(e.day),async()=>{
+        if(owner)row(editionLabel(e)+" · Couldn’t finish","Retry "+editionLabel(e),async()=>{
           const epoch=sessionEpoch,station=s?.id;
           await api("episodes/"+e.id+"/retry",{});
           if(epoch!==sessionEpoch||s?.id!==station)return;
@@ -1464,7 +1504,7 @@ function panel(title: string, back=false) {
             panel("Cassettes");
           if(epoch===sessionEpoch)message("Broadcast retry requested","success");
         });
-        else say(date(e.day)+" · Awaiting station owner retry.");
+        else say(editionLabel(e)+" · Awaiting station owner retry.");
       }
     }
     const tools=el("section","","archive-secondary"),actions=el("div","","archive-secondary-actions");
@@ -1974,7 +2014,8 @@ function panel(title: string, back=false) {
     const path="drops/"+drop.id+"/private-note",epoch=sessionEpoch,stationId=s.id;
     let active=true,busy=false,loadedNote=false,version:string|null=null,savedText="",sourceConsent=drop.consent,observed=drop.private_note_version??null;
     const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
-    say("Only you can read this note. It is never shared with your family or included in Memory Finder.");
+    say("Only you can read this personal text note. It is never shared with your family or included in Memory Finder.");
+    if(s.members.some(m=>m.id!==data.id))item("Record a private voice note to someone",()=>{privateRecipientId=undefined;panel("Private voice note");},Mic);
     const draft=el("textarea","","private-note-editor");draft.rows=6;draft.maxLength=4000;draft.placeholder="Write a little memory, or make an editable draft from this recording.";draft.spellcheck=true;
     const permission=el("input");permission.type="checkbox";
     const permissionField=field("Allow Sarvam Dictate to process this recording (up to 30 seconds) for this request only.",permission);permissionField.className="opt";
@@ -2161,15 +2202,16 @@ function panel(title: string, back=false) {
     );
   }
 }
-function recorder(p: Part | undefined, offset: number) {
+function recorder(p: Part | undefined, offset: number,direct?:Person) {
+  const privately=!!(p||direct),recipientName=p?.name||direct?.name||"";
   dialFoley.silence();
-  const target = p ? "segments/" + p.id + "/replies" : base() + "/drops";
+  const target = p ? "segments/" + p.id + "/replies" : direct ? base()+"/private-voice" : base() + "/drops";
   const info = el("div", "", "record-intro");
-  const badge = el("i", p ? initial(p.name) : "", "avatar");
-  if (!p) badge.append(icon(Mic, 20));
+  const badge = el("i", privately ? initial(recipientName) : "", "avatar");
+  if (!privately) badge.append(icon(Mic, 20));
   const copy = el("div", "", "record-copy");
-  copy.append(el("strong",p?"To "+p.name:"A voice drop"),
-    el("p",p?"Private reply at "+clock(offset):"To "+(s?.name||"your station")+" · up to 60 seconds"));
+  copy.append(el("strong",privately?"To "+recipientName:"A voice drop"),
+    el("p",privately?(p?"Private reply at "+clock(offset):"Private voice note · up to 60 seconds"):"To "+(s?.name||"your station")+" · up to 60 seconds"));
   info.append(badge, copy);
   const bar = el("div", "", "meter"),
     area = el("div", "", "take");
@@ -2186,7 +2228,7 @@ function recorder(p: Part | undefined, offset: number) {
     const chassis = el("div", "", "recorder-chassis");
     const logo = el("span", "FREQ", "recorder-logo");
     logo.append(el("b", "."));
-    chassis.append(logo, el("span", p ? "PRIVATE • REC-01" : "VOICE • REC-01"));
+    chassis.append(logo, el("span", privately ? "PRIVATE • REC-01" : "VOICE • REC-01"));
     for (const c of ["tl", "tr", "bl", "br"])
       face.append(el("i", "", "screw " + c));
     const bezel = el("div", "", "recorder-bezel");
@@ -2274,8 +2316,9 @@ function recorder(p: Part | undefined, offset: number) {
     URL.revokeObjectURL(preview);
     bar.dataset.listening = "false";
     for (const b of bars) b.style.height = "4px";
-    const tail=p?el("p","Only you and "+p.name+" can access this reply. It is not processed by AI.","privacy-note"):
-      action("Story coach",()=>panel("Story coach"),AudioLines,"secondary");
+    const tail=privately?el("p","Only you and "+recipientName+" can hear this recording. It is not processed by AI.","privacy-note"):
+      el("div","","record-mode-actions");
+    if(!privately){tail.append(action("Story coach",()=>panel("Story coach"),AudioLines,"secondary"));if(s?.members.some(m=>m.id!==data.id))tail.append(action("Private voice note",()=>{privateRecipientId=undefined;panel("Private voice note");},Mic,"secondary"));}
     captureFace("ready",el("div","0:00","record-clock"),action("Start recording",start,Mic,"mechanical-key"),"Ready when you are.",tail);
   }
   function cancelRequest(){
@@ -2345,7 +2388,7 @@ function recorder(p: Part | undefined, offset: number) {
         area.replaceChildren(
           faceplate("preview", el("div", recorded, "record-clock"), player),
           el("p", "Recording preview · not shared yet", "record-status"));
-        if (!p) {
+        if (!privately) {
           const option = field(
             "Allow Sarvam to process this recording for captions, translations and host narration.",
             consent,
@@ -2360,11 +2403,12 @@ function recorder(p: Part | undefined, offset: number) {
         const buttons = el("div", "", "record-actions"),
           discard = action("Discard", reset, Trash2, "secondary");
         const send = action(
-          p ? "Send privately" : "Share with station",
+          privately ? "Send privately" : "Share with station",
           async () => {
             const f = form("request_id", id);
             f.set("audio", blob, "recording");
             if (p) f.set("offset", String(offset));
+            else if(direct)f.set("recipient",direct.id);
             else {
               f.set("lang", lang.value);
               f.set("consent",String(consent.checked&&aiConfigured!==false));
@@ -2373,9 +2417,9 @@ function recorder(p: Part | undefined, offset: number) {
             send.disabled=discard.disabled=true;
             lang.disabled=consent.disabled=memoryOptIn.disabled=earlyListen.disabled=true;
             uploadStatus.hidden=false;delete uploadStatus.dataset.error;uploadStatus.removeAttribute("role");
-            uploadStatus.textContent=p?"Sending your private reply…":"Sharing your recording…";
-            const label=p?"Send privately":"Share with station";
-            send.replaceChildren(icon(Send,16),p?"Sending…":"Sharing…");
+            uploadStatus.textContent=privately?"Sending your private voice…":"Sharing your recording…";
+            const label=privately?"Send privately":"Share with station";
+            send.replaceChildren(icon(Send,16),privately?"Sending…":"Sharing…");
             try {
               const epoch=sessionEpoch;
               const uploaded=await api(target,f);
@@ -2383,9 +2427,9 @@ function recorder(p: Part | undefined, offset: number) {
               // The upload has a confirmed receipt. A later state-refresh
               // failure must not pretend the share failed or invite re-upload.
               close();
-              const saved=p?"Private reply sent":"Recording queued for the next broadcast";
+              const saved=direct?"Private voice sent to "+recipientName:p?"Private reply sent":"Recording queued for the next broadcast";
               message(saved,"success");
-              try{await refresh();if(!p&&epoch===sessionEpoch&&s?.drops.some(d=>d.id===uploaded&&d.early_listen_expires&&d.early_listen_expires>serverTime()))message(saved+" · early listening enabled","success");}
+              try{await refresh();if(!privately&&epoch===sessionEpoch&&s?.drops.some(d=>d.id===uploaded&&d.early_listen_expires&&d.early_listen_expires>serverTime()))message(saved+" · early listening enabled","success");}
               catch{if(epoch===sessionEpoch){connection(true);message(saved+". Reconnecting…","success");}}
             } catch(error){
               if(active&&uploadStatus.isConnected){
@@ -2404,8 +2448,8 @@ function recorder(p: Part | undefined, offset: number) {
         );
         buttons.append(discard, send);
         area.append(uploadStatus,buttons);
-        area.append(el("p", p
-          ? "This reply is sent privately and never processed by Sarvam."
+        area.append(el("p", privately
+          ? "Only you and "+recipientName+" can hear this. It never enters a broadcast or AI processing."
           : "Only members of "+(s?.name||"your station")+" can listen. Nothing uploads until you share; AI processing is optional.", "privacy-note"));
         if(keyboardPreview)player.focus({preventScroll:true});
       };
@@ -2423,7 +2467,7 @@ function recorder(p: Part | undefined, offset: number) {
       button("record").setAttribute("aria-pressed","true");
       bar.dataset.listening = "true";
       captureFace("recording",elapsed,end,"Recording · 60 second limit",
-        el("p",p?"Only you and the recipient can hear this after you send it.":"Microphone on. Nothing uploads until you share.","privacy-note"));
+        el("p",privately?"Only you and the recipient can hear this after you send it.":"Microphone on. Nothing uploads until you share.","privacy-note"));
       const begin = performance.now();
       timer = window.setInterval(() => {
         const t = (performance.now() - begin) / 1000;
@@ -2852,14 +2896,14 @@ audio.addEventListener("timeupdate",()=>persistResume());
 audio.addEventListener("pause",()=>persistResume(true));
 function onBackground(){
   ++mediaInterruptionEpoch;cancelPendingPlayback();
-  persistResume(true);pauseActiveRecording();stopActiveCoach?.();stopQueuedPreview?.();audio.pause();
+  persistResume(true);pauseActiveRecording();stopActiveCoach?.();stopQueuedPreview?.();stopDirectPreviews?.();audio.pause();
   for(const a of dialog.querySelectorAll("audio"))a.pause();
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden){onBackground();stopUpdates();}else resumeUpdates(true);});
 window.addEventListener("pagehide",()=>{onBackground();stopUpdates();});
 window.addEventListener("pageshow",()=>resumeUpdates(true));
 window.addEventListener("focus",()=>resumeUpdates(true));
-window.addEventListener("offline",()=>{stopUpdates();stopQueuedPreview?.();if(root.dataset.session==="ready")connection(true);});
+window.addEventListener("offline",()=>{stopUpdates();stopQueuedPreview?.();stopDirectPreviews?.();if(root.dataset.session==="ready")connection(true);});
 window.addEventListener("online",()=>resumeUpdates(true));
 window.addEventListener("freq-host-hidden",onBackground);
 window.addEventListener("freq-host-background",()=>{hostBackground=true;stopUpdates();});
@@ -2874,7 +2918,7 @@ function revealRadio(resumeGuide=true){
   else {resumeUpdates(false);if(resumeGuide)void launchGuide("resume");}
 }
 function clearAccount(){
-  stopGuide();guideMemory.clear();
+  stopGuide();guideMemory.clear();stopDirectPreviews?.();memberVoiceId=privateRecipientId=undefined;broadcastIntents.clear();
   ++sessionEpoch;++revision;stopUpdates();accountIdentity="";loadingAccount=undefined;
   root.dataset.session="boot";notice.remove();notice.textContent="";clearTimeout(timer);
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;playRequested=undefined;

@@ -294,7 +294,7 @@ def tick(schedule=True):
             schedule_due(q)
         rows = q(
             """update episodes set status='working',attempts=attempts+1,lease=:later
-         where id=(select id from episodes where status in ('queued','working') and lease<:now and attempts<3 order by day,id limit 1)
+         where id=(select id from episodes where status in ('queued','working') and lease<:now and attempts<3 order by day,edition,id limit 1)
          and status in ('queued','working') and attempts<3 and lease<:now returning *""",
             now=time.time(),
             later=time.time() + LEASE_SECONDS,

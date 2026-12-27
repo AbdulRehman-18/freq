@@ -18,9 +18,10 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 | --- | --- |
 | **Your station** | Set a private FM frequency, daily broadcast time, time zone and language. Invite family with expiring, limited-use links. |
 | **Voice drops** | Record up to 60 seconds, see a live meter, preview and explicitly share. AI processing is optional and off by default. |
-| **Daily broadcast** | One cassette per station-local day, combining original voices with available captions and host transitions. Clear next-slot and confirmed queue receipts; late drops are never lost or rebroadcast automatically. |
+| **Daily broadcast** | One automatic cassette per station-local day; the owner can explicitly broadcast a new edition today when more shared voices arrive. Original episodes remain separate and unchanged. Clear numbered editions, pending counts and next automatic slot. |
 | **Listen early** | An author may explicitly let current station members listen to a queued original voice before its broadcast. Off by default; author preview, revoke and expiry work without AI. |
-| **Private replies** | Reply to a particular speaker and timestamp, visible only to the sender and recipient. |
+| **Member voices** | Tap a family member's portrait to browse their actual contributions by cassette date, edition and moment. |
+| **Private voices and replies** | Select one family member to send a standalone private voice note, or reply to a particular speaker and timestamp. Neither enters the family broadcast or AI processing. |
 | **Together, live** | Family, archive and recipient-only reply updates arrive through private signals when enabled; secure foreground polling recovers missed updates. |
 | **Cassette archive** | Revisit past episodes, seek or skip segments, select available captions and restore listening position without autoplay. A new cassette is offered without interrupting a deliberately loaded older show. |
 | **Memory Finder** | Find an author-opted-in story by words or meaning, filter reviewed topics and jump to its original cassette timestamp. |
@@ -99,12 +100,12 @@ flowchart TD
 | Story coach | [Voice Agents relay](backend/voice_coach.py), [client audio interface](frontend/voice-coach.ts), [official SDK notice](frontend/vendor/sarvam-voice/LICENSE.txt) |
 | Hybrid mobile clients | [iOS](ios/), [Android](android/), [native guide](docs/NATIVE-CLIENTS.md) |
 
-Unique station/day keys, episode leases, revisions and idempotent uploads protect against duplicate jobs and stale media. FFmpeg assembles actual audio with segment timings. One web client serves browser and native development hosts.
+Unique station/day/edition keys, station locks, explicit request IDs, episode leases and idempotent uploads protect against duplicate jobs and stale media. FFmpeg assembles actual audio with segment timings. One web client serves browser and native development hosts.
 
 ## Privacy
 
 - Email OTP, server-verified membership, private storage and RLS-protected hosted tables. Invitation links last 24 hours and allow up to five new members.
-- AI consent is per recording, default off. Original voices remain playable even if AI processing fails. Private replies bypass Sarvam.
+- AI consent is per recording, default off. Original voices remain playable even if AI processing fails. Private replies and separately addressed voice notes bypass Sarvam, are delivered solely to their sender and selected recipient while both remain members, and never enter public station counts or archive manifests.
 - Real-time notifications contain only a refresh hint. No station rows, recording metadata, captions or private replies travel through the socket; authorized REST reads remain the source of truth.
 - Provider keys are server-only; cached captions and bounded requests limit consumption. Host status reflects actual narration in the episode manifest.
 - Memory Finder has separate, default-off author consent. Search by words stays on FREQ; explicit meaning search sends the query and permitted ready captions to Sarvam. Private replies and unconsented recordings are excluded. Revocation/deletion clears derived data; earlier provider requests cannot be recalled.
@@ -173,12 +174,12 @@ See [native clients](docs/NATIVE-CLIENTS.md) for installation, microphone permis
 <summary><b>Deploy with Supabase + Render Free</b></summary>
 
 1. Configure the dedicated Supabase Auth project, custom SMTP and code-only **Confirm sign up** and **Magic link** templates with `{{ .Token }}`; set the exact HTTPS redirect origin.
-2. Keep the existing private `freq` Storage bucket. This release requires **schema v7**, with 17 RLS-protected server-only tables. Follow the ledger in order: [v2→v3](scripts/sql/memory-v3.sql), [v3→v4](scripts/sql/private-notes-v4.sql), [v4→v5](scripts/sql/family-letters-v5.sql), [v5→v6](scripts/sql/localized-drops-v6.sql), [v6→v7](scripts/sql/queued-listens-v7.sql), skipping already-completed versions. Coordinate backup, idle maintenance and the matching deploy. No backfill or silent migration; old runtimes cannot restart against newer schemas. [Deployment gate](docs/RENDER.md#phase-6h3-queued-voices-v7-migration).
+2. Keep the existing private `freq` Storage bucket. This release requires **schema v8**, with 19 RLS-protected server-only tables. Follow the ledger in order: [v2→v3](scripts/sql/memory-v3.sql), [v3→v4](scripts/sql/private-notes-v4.sql), [v4→v5](scripts/sql/family-letters-v5.sql), [v5→v6](scripts/sql/localized-drops-v6.sql), [v6→v7](scripts/sql/queued-listens-v7.sql), [v7→v8](scripts/sql/editions-private-voices-v8.sql), skipping already-completed versions. Coordinate backup, idle maintenance and the matching deploy. Existing cassettes retain every ID, audio object and manifest and receive edition 1; no old private recording becomes shared. No silent hosted migration; old runtimes cannot restart against newer schemas. [Deployment gate](docs/RENDER.md#phase-6h4-editions-and-private-voices-v8).
 3. Deploy the reviewed `dist/` to one Docker web service; [the supervisor](scripts/serve-render.py) starts one API and one bounded episode worker. Configure runtime Secret Files, not client variables or committed keys.
-4. Optional: on schema v3 through v7, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). On v7 rerun the reviewed Realtime installer to add the ninth private refresh trigger; polling remains available until verified.
+4. Optional: on schema v3 through v8, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). On v8 rerun the reviewed Realtime installer to add the tenth private refresh trigger (recipient only); polling remains available until verified.
 5. Optional: configure the [reviewed dedicated Voice Agents deployment](docs/RENDER.md#phase-6f-optional-story-coach) separately (no new DB migration or public socket). Leave disabled if unavailable.
 6. Optional: use the [Cowork editorial review handoff](docs/RENDER.md#phase-6g-optional-cowork-editorial-review); the separate fictional CLI path is disabled unless independently reviewed and configured. No CLI is installed in the standard container.
-6. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
+7. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
 
 See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the service only for eligible or recoverable jobs, not artificial keep-alive traffic. Free-tier sleeping, project pausing, cold starts and quotas mean exact broadcast time is not guaranteed.
 
@@ -189,9 +190,9 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | 72/72 tests passed, including disposable PostgreSQL v3–v7 migrations, Cowork owner permission, bounded matching report, official CLI fixture contract, fixed-host preflight, one-use requests and quotas, plus Voice Agents, Content Studio, private letters/notes, Realtime and scheduler. |
-| **Client** | TypeScript and 8/8 unit/control checks passed. 41 ordinary Chromium scenarios and all eight guarded fake-provider journeys passed, including author-opted-in queued listening, expiry/revocation storage-race denial, exact daily receipt, newest-cassette preservation and terminal Next, first-run visual guide, account-scoped progress/replay, stable radio playback and recorder, explicit delayed-play cancellation, late microphone cancellation, retry-safe sharing, Cowork packet/report and immutable fictional CLI transport, SDK audio worklet/loopback relay, synthetic PCM playback and teardown. Prior native source checks are separate. |
-| **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
+| **Backend** | 76 distinct tests passed (66 ordinary + 10 disposable PostgreSQL v3–v8 checks in separate runs), including same-day edition concurrency and exact historical row preservation, recipient-only voice access, rejoin/revocation, migration/RLS and Realtime. v8 targeted cases repeated successfully after final named-insert cleanup. |
+| **Client** | TypeScript + 8 unit/control checks; 42 ordinary Chromium scenarios covered. The broad run passed 41 and caught a recording-button geometry regression; the corrected final bundle passed all 12 affected reruns. All eight guarded fake-provider journeys passed on the final bundle. Prior native source checks are separate. |
+| **Synthetic end-to-end** | Distinct local users: two separate same-day cassettes, unchanged first manifest, member-specific timestamp navigation and terminal-Next prevention. Three accounts: recipient pills → simulated microphone → private delivery and playback, nonrecipient denied. Existing mocked-provider host/voice/record/reply and archive flows also passed. |
 | **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
 
 <details>
@@ -221,11 +222,11 @@ FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py -
 
 Use an approved private server key and synthetic audio only. These cap requests at five and forty respectively, and do not top up credit. [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing).
 
-The Phase 6H3 TypeScript bundle was emitted through Bun and reproduced byte-for-byte; only the verified existing Exact HTML's script fingerprint changed because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
+The Phase 6H4 v8 TypeScript bundle was emitted through Bun and reproduced byte-for-byte; only the verified existing Exact HTML's script fingerprint changed because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
 
 </details>
 
-**Remaining gates:** actual hosted v7, separate Cowork entitlement/live synthetic verification, and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
+**Remaining gates:** actual hosted v8, separate Cowork entitlement/live synthetic verification, and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
 
 ---
 
