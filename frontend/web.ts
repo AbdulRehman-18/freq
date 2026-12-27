@@ -1,4 +1,5 @@
 import {VoiceCoach} from "./voice-coach";
+import {GuidedTour,guideScopeKey,parseGuideProgress,serializeGuideProgress,type GuideProgress,type GuideStep} from "./guided-tour";
 import {
   Radio,
   CassetteTape,
@@ -984,6 +985,7 @@ async function remove(path: string, question: string, title: string) {
   panel(title);
 }
 function panel(title: string, back=false) {
+  if(activeGuide)stopGuide();
   cancelPendingPlayback();
   const previous=dialog.open?dialog.dataset.sheet||"":"";
   const currentVariant=dialog.dataset.variant;
@@ -1102,9 +1104,7 @@ function panel(title: string, back=false) {
 
   }
   if (title === "Quick guide") {
-    say("A little time together, every day.");
-    append(guideRows());
-    primary("Back to radio", () => close(), Radio);
+    showAccountTour();return;
   }
   if (title === "Sign out") {
     say(auth ? "Sign out of this device? Your family's station and recordings remain in the account." :
@@ -1176,7 +1176,8 @@ function panel(title: string, back=false) {
       action("Members",()=>panel("Members"),Users,"settings-row"),
       action("Private invite link",()=>panel("Invite family"),UserPlus,"settings-row"),
       action("My recordings ("+edit.drops.length+")",()=>panel("My recordings"),Mic,"settings-row"),
-      action("My profile",()=>panel("Profile"),Users,"settings-row")));
+      action("My profile",()=>panel("Profile"),Users,"settings-row"),
+      action("Quick guide",()=>showAccountTour(),Radio,"settings-row")));
     const creationRequest=crypto.randomUUID();
     const save=action(edit?"Save settings":"Create station",async()=>{
       if(![name,freq,zone,alarm].every(n=>n.reportValidity()))return;
@@ -2346,6 +2347,7 @@ function connection(offline:boolean){
   connectionBanner.textContent=offline?"Connection lost. Reconnecting…":"";
 }
 function shell(view:SessionView,title:string,description="",eyebrow="",focus=true){
+  if(activeGuide)stopGuide();
   shellCleanup();shellCleanup=()=>{};
   shellAnimation?.cancel();const seq=++shellSeq;
   root.dataset.session=view;
@@ -2429,12 +2431,11 @@ function attachStorySwipe(art:HTMLElement,onAdvance:(direction:number)=>void){
   const end=(e:PointerEvent,cancel=false)=>{if(e.pointerId!==pointer)return;pointer=undefined;reset();if(!cancel&&locked&&Math.abs(dx)>48)onAdvance(dx<0?1:-1);};
   art.onpointerup=e=>end(e);art.onpointercancel=e=>end(e,true);art.onlostpointercapture=e=>end(e,true);
 }
-function finishIntro(mode:"signin"|"guide"){
-  if(mode==="guide"){revealRadio();return;}
+function finishIntro(){
   try{localStorage.setItem("freqIntroSeen","1");}catch{}
   showWelcome();
 }
-function showIntro(index=0,mode:"signin"|"guide"="signin"){
+function showIntro(index=0){
   index=Math.min(storySteps.length-1,Math.max(0,index));const step=storySteps[index];
   const {content,foot,frame,copy,top,heading}=shell("intro",step.title,step.description);
   const accent=["little things.","One frequency.","close."][index];
@@ -2443,21 +2444,21 @@ function showIntro(index=0,mode:"signin"|"guide"="signin"){
   foot.remove();
   const brand=el("div","","intro-brand");
   if(index){
-    const back=action("",()=>showIntro(index-1,mode),ChevronLeft,"intro-back");back.ariaLabel="Previous step";brand.append(back);
+    const back=action("",()=>showIntro(index-1),ChevronLeft,"intro-back");back.ariaLabel="Previous step";brand.append(back);
   }
   brand.append(brandMark());
-  const skip=action(mode==="guide"?"Close":"Skip",()=>finishIntro(mode),undefined,"intro-skip");top.replaceChildren(brand,skip);
+  const skip=action("Skip",()=>finishIntro(),undefined,"intro-skip");top.replaceChildren(brand,skip);
   const art=storyArt(index);content.insertBefore(art,copy);
   art.style.touchAction="pan-y";
-  attachStorySwipe(art,dir=>{if(index+dir>=0&&index+dir<storySteps.length)showIntro(index+dir,mode);});
+  attachStorySwipe(art,dir=>{if(index+dir>=0&&index+dir<storySteps.length)showIntro(index+dir);});
   const footer=el("div","","intro-footer");
   const dots=el("div","","intro-progress");dots.setAttribute("aria-label","Introduction progress");
   storySteps.forEach((_,n)=>{
-    const dot=action("",()=>showIntro(n,mode),undefined,"intro-dot");dot.ariaLabel="Go to step "+(n+1);
+    const dot=action("",()=>showIntro(n),undefined,"intro-dot");dot.ariaLabel="Go to step "+(n+1);
     if(n===index)dot.setAttribute("aria-current","step");
     dots.append(dot);
   });
-  const cta=action(index===storySteps.length-1?(mode==="guide"?"Back to radio":"Get started"):"Next",()=>index===storySteps.length-1?finishIntro(mode):showIntro(index+1,mode),undefined,"primary story-cta");
+  const cta=action(index===storySteps.length-1?"Get started":"Next",()=>index===storySteps.length-1?finishIntro():showIntro(index+1),undefined,"primary story-cta");
   cta.append(icon(ChevronRight,20));
   footer.append(dots,el("p","A private station, just for your family.","intro-privacy"),cta);
   content.append(footer);
@@ -2466,25 +2467,60 @@ function showSignedOut(){
   let seen=false;try{seen=localStorage.getItem("freqIntroSeen")==="1";}catch{}
   if(storedInvite()||seen)showWelcome();else showIntro();
 }
+let activeGuide:GuidedTour|undefined,guideLaunch=0;
+const guideMemory=new Map<string,GuideProgress>();
+function stopGuide(){
+  ++guideLaunch;activeGuide?.finish("interrupted",false);activeGuide=undefined;
+}
+function tourSteps():GuideStep[]{
+  return [
+    {target:ui("record"),title:"Make a voice drop",copy:"After the tour, record up to 60s and preview your voice before sharing."},
+    {target:ui("dial"),title:"Tune your radio",copy:"Turn to tune between stations. Tap the dial to create or join one.",round:true},
+    {target:ui("play"),title:"Listen to your family",copy:ep?"Play or pause your family’s broadcast. Host and captions vary by episode.":"Listen here once your first cassette is ready. Record to get started."},
+    {target:ui("door"),title:"Revisit a cassette",copy:"Open your cassette archive and replay an earlier broadcast."},
+    {target:ui("inbox"),title:"Keep replies private",copy:"Reply to a moment. Only the sender and recipient can hear it."},
+    {target:ui("members"),title:"Your family station",copy:owner?"See who’s here and invite family with a private, expiring link.":"See who’s here; use the dial to join another family station.",round:true}
+  ];
+}
+async function launchGuide(mode:"fresh"|"resume"|"manual"){
+  if(!s||!data.id||root.dataset.session!=="ready"||activeGuide)return;
+  const launch=++guideLaunch,epoch=sessionEpoch,identity=data.id,station=s.id,scope=auth?"hosted":"demo";
+  const memoryId=scope+":"+identity;
+  const key=await guideScopeKey(scope,identity);
+  const valid=()=>launch===guideLaunch&&epoch===sessionEpoch&&data.id===identity&&s?.id===station&&root.dataset.session==="ready";
+  if(!valid())return;
+  let marker=guideMemory.get(memoryId);
+  try{if(key)marker=parseGuideProgress(localStorage.getItem(key))||marker;}catch{}
+  if(mode==="resume"&&marker?.kind!=="pending")return;
+  if(mode==="fresh"&&(marker?.kind==="done"||marker?.kind==="skipped"))return;
+  const start=mode==="manual"?0:marker?.kind==="pending"?marker.step:0;
+  const save=(p:GuideProgress)=>{
+    if(epoch!==sessionEpoch||data.id!==identity)return;
+    guideMemory.set(memoryId,p);
+    try{if(key)localStorage.setItem(key,serializeGuideProgress(p));}catch{}
+  };
+  // If the listener opened another sheet during sign-in, do not interrupt it.
+  // Pending progress can resume on the next ready view/reload.
+  save({kind:"pending",step:start});
+  if(dialog.open||!valid())return;
+  const restore=mode==="manual"&&opener?.isConnected?opener:ui("record");
+  const tour=new GuidedTour(tourSteps(),step=>save({kind:"pending",step}),result=>{
+    if(activeGuide===tour)activeGuide=undefined;
+    if(result!=="interrupted")save({kind:result});
+  },restore,root);
+  activeGuide=tour;
+  if(!tour.start(start)&&activeGuide===tour)activeGuide=undefined;
+}
 function showAccountTour(){
-  persistResume(true);audio.pause();close(true);showIntro(0,"guide");
+  if(!s)return;
+  persistResume(true);audio.pause();cancelPendingPlayback();close(true);setView("radio");
+  window.scrollTo({top:0,behavior:"auto"});
+  void launchGuide("manual");
 }
 function addShellBack(top:HTMLElement,go:()=>void){
   const brand=el("div","","intro-brand");
   const back=action("",go,ChevronLeft,"intro-back");back.ariaLabel="Back";
   brand.append(back,brandMark());top.replaceChildren(brand,el("span","PRIVATE FAMILY RADIO","session-brand-label"));
-}
-function guideRows(){
-  const list=el("div","","session-info-list");
-  for(const [glyph,title,detail] of [
-    [Mic,"Record your day","A voice drop takes less than a minute. Share only when you're ready."],
-    [Radio,"Listen together","One daily radio broadcast, in your family's chosen language."],
-    [Reply,"Keep it personal","Reply privately to a voice, or revisit a cassette in your archive."]
-  ] as const){
-    const row=el("div","","session-info-row"),badge=el("span","","session-info-icon"),copy=el("div");
-    badge.append(icon(glyph,21));copy.append(el("strong",title),el("small",detail));row.append(badge,copy);list.append(row);
-  }
-  return list;
 }
 function shellActions(target:HTMLElement){
   const group=el("div","","session-actions");target.append(group);return group;
@@ -2612,7 +2648,7 @@ function showDemoWelcome(){
   const {content,foot,copy}=shell("demo","Tune into something closer.","Explore a sample station with fictional voices. No hosted sign-in required.","Local demo");
   content.insertBefore(storyArt(1,true),copy);
   shellActions(content).append(action("Start demo",async()=>{
-    localStorage.removeItem("freqSignedOut");localStorage.freqToken=crypto.randomUUID();await enterAccount("demo:"+localStorage.freqToken);
+    localStorage.removeItem("freqSignedOut");localStorage.freqToken=crypto.randomUUID();await enterAccount("demo:"+localStorage.freqToken);void launchGuide("fresh");
   },Radio,"primary"));
   foot.replaceChildren(icon(Radio,16),el("span","The demo does not sign into a hosted account."));
 }
@@ -2665,17 +2701,15 @@ function showJoinStation(){
   if(resumeInviteError)f.err.textContent=resumeInviteError;
 }
 async function finishStation(id:string){
+  const first=data.stations.length===0;
   localStorage.station=sid=id;
   try{await refresh();}
   catch{showFailure("Your station is ready. Reconnect to finish opening it.");return;}
-  showFirstGuide();
+  if(first)showFirstGuide();else revealRadio();
 }
 function showFirstGuide(){
-  const {content,copy}=shell("guide","You’re tuned in.","Leave a little voice drop today. Your family’s show will bring those moments together.","You're ready");
-  content.insertBefore(storyArt(1),copy);
-  const capsule=el("div","","guide-capsule");capsule.append(icon(Mic,18),el("span","Record when you’re ready. Nothing is sent until you share."));
-  content.append(capsule);
-  shellActions(content).append(action("Go to my station",()=>revealRadio(),Radio,"primary"));
+  revealRadio(false);
+  void launchGuide("fresh");
 }
 function showShellSignout(){
   const {content}=shell("start","Sign out?","Your family’s station and recordings stay with your account.","Account");
@@ -2715,16 +2749,17 @@ window.addEventListener("online",()=>resumeUpdates(true));
 window.addEventListener("freq-host-hidden",onBackground);
 window.addEventListener("freq-host-background",()=>{hostBackground=true;stopUpdates();});
 window.addEventListener("freq-host-active",()=>{hostBackground=false;resumeUpdates(true);});
-function revealRadio(){
+function revealRadio(resumeGuide=true){
   shellCleanup();shellCleanup=()=>{};shellAnimation?.cancel();++shellSeq;
   sessionShell.replaceChildren();
   root.dataset.session="ready";setView("radio");root.dataset.mode="home";
   connection(false);window.scrollTo({top:0,behavior:"auto"});
   if(!reducedMotion())ui("main").animate([{opacity:0,transform:"translateY(4px)"},{opacity:1,transform:"translateY(0)"}],{duration:280,easing:"cubic-bezier(.2,.78,.26,1)",fill:"none"});
   if(!s)showStationStart();
-  else resumeUpdates(false);
+  else {resumeUpdates(false);if(resumeGuide)void launchGuide("resume");}
 }
 function clearAccount(){
+  stopGuide();guideMemory.clear();
   ++sessionEpoch;++revision;stopUpdates();accountIdentity="";loadingAccount=undefined;
   root.dataset.session="boot";notice.remove();notice.textContent="";clearTimeout(timer);
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;playRequested=undefined;

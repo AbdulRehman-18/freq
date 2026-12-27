@@ -164,9 +164,11 @@ test('hosted welcome, OTP transport error/retry, station creation, guide, resume
   await page.getByLabel('Broadcast language').selectOption('kn-IN');
   await page.getByLabel('Time zone',{exact:true}).selectOption('Asia/Kolkata');
   await btn(page,'Create station').click();
-  await expect(page.getByRole('heading',{name:'You’re tuned in.'})).toBeVisible({timeout:15000});
+  await expect(page.locator('dialog.freq-guide-layer[open]')).toBeVisible({timeout:15000});
+  await expect(page.getByRole('heading',{name:'Make a voice drop',exact:true})).toBeVisible();
+  await expect(ui(page,'main')).toBeVisible();
   await capture(page,'09-guide-390');await captureSizes(page,'B05-guide');
-  await btn(page,'Go to my station').click();
+  await btn(page,'Skip guide').click();await expect(page.locator('dialog.freq-guide-layer[open]')).toHaveCount(0);
   await expect(ui(page,'lcd-station')).toHaveText('Fixture Radio',{timeout:10000});
   expect(stationCalls).toBe(1);expect(profileCalls).toBe(1);expect(otpCalls).toBe(2);expect(verifyCalls).toBe(1);
   await page.reload();
@@ -228,9 +230,9 @@ test('actual local station invitation, modal drag, back and reduced motion',asyn
   await expect(page.locator('dialog[open]')).toBeHidden({timeout:5000});
   await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'My profile',exact:true}).click();await capture(page,'14-profile-390');await captureSizes(page,'B07-profile');
   await btn(page,'Quick guide').click();
-  await expect(page.getByRole('heading',{name:'The little things.',exact:true})).toBeVisible();
-  await expect(ui(page,'main')).toBeHidden();
-  await btn(page,'Close').click();
+  await expect(page.getByRole('heading',{name:'Make a voice drop',exact:true})).toBeVisible();
+  await expect(ui(page,'main')).toBeVisible();
+  await btn(page,'Skip guide').click();
   await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:10000});
   await expect(ui(page,'root')).toHaveAttribute('data-session','ready');
   await ui(page,'members').click();await page.locator('dialog').getByRole('button',{name:'My profile',exact:true}).click();await btn(page,'Sign out').click();await btn(page,'Sign out').click();
@@ -295,8 +297,8 @@ test('new hosted invitation remains prefilled and only redeems after listener ap
   await expect(page.getByLabel('Invitation',{exact:true})).toHaveValue(code);
   expect(redeemed).toBe(0);await capture(page,'16-invited-join-390');
   await page.getByLabel('Your display name').fill('Synthetic Friend');
-  await btn(page,'Join station').click();await expect(page.getByRole('heading',{name:'You’re tuned in.'})).toBeVisible();
-  await btn(page,'Go to my station').click();await expect(ui(page,'lcd-station')).toHaveText('Fixture Family FM');
+  await btn(page,'Join station').click();await expect(page.getByRole('heading',{name:'Make a voice drop',exact:true})).toBeVisible();
+  await btn(page,'Skip guide').click();await expect(ui(page,'lcd-station')).toHaveText('Fixture Family FM');
   expect(redeemed).toBe(1);
   // A returning hosted account opens the invitation as a fresh document,
   // retaining the existing browser session (as with an external link).

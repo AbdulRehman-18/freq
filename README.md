@@ -28,7 +28,7 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 | **Localized recordings** | Request one preset-voice translation of your own 1–15 second, single-speaker recording. Keep the original and privately review the audio and timed captions before choosing to share. |
 | **Story coach** | Optional one-minute live spoken rehearsal before making a voice drop. Explicit mic permission, no practice-session recording or sharing in FREQ, and normal recording works independently. Requires an approved deployed agent. |
 
-A real interactive radio built with Three.js: machined tuning knob, recessed mechanical buttons, live LCD, recording lamp and moving cassette reels. Responsive semantic controls, keyboard navigation, reduced motion and a CSS fallback remain available. No static device screenshot powers the interface.
+A real interactive radio built with Three.js: machined tuning knob, recessed mechanical buttons, live LCD, recording lamp and moving cassette reels. Responsive semantic controls, keyboard navigation, reduced motion and a CSS fallback remain available. No static device screenshot powers the interface. A skippable first-run visual guide highlights the real controls and can be replayed in Settings or Profile; it never starts recording or playback.
 
 **10 Indian languages + English:** Hindi, Kannada, Bengali, Gujarati, Marathi, Punjabi, Tamil, Telugu, Malayalam and Odia. Choose the spoken language and broadcast language separately; the caption picker shows only translations actually produced. The interface is currently English.
 
@@ -189,7 +189,7 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
 | **Backend** | 67/67 tests passed, including disposable PostgreSQL v3–v6 migrations, Cowork owner permission, bounded matching report, official CLI fixture contract, fixed-host preflight, one-use requests and quotas, plus Voice Agents, Content Studio, private letters/notes, Realtime and scheduler. |
-| **Client** | TypeScript and 8/8 unit/control checks passed. 37 ordinary Chromium scenarios and all eight guarded fake-provider journeys passed, including stable radio playback and recorder, explicit delayed-play cancellation, late microphone cancellation, retry-safe sharing, Cowork packet/report and immutable fictional CLI transport, SDK audio worklet/loopback relay, synthetic PCM playback and teardown. Prior native source checks are separate. |
+| **Client** | TypeScript and 8/8 unit/control checks passed. 39 ordinary Chromium scenarios and all eight guarded fake-provider journeys passed, including first-run visual guide, account-scoped progress/replay, stable radio playback and recorder, explicit delayed-play cancellation, late microphone cancellation, retry-safe sharing, Cowork packet/report and immutable fictional CLI transport, SDK audio worklet/loopback relay, synthetic PCM playback and teardown. Prior native source checks are separate. |
 | **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
 | **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
 
@@ -220,7 +220,7 @@ FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py -
 
 Use an approved private server key and synthetic audio only. These cap requests at five and forty respectively, and do not top up credit. [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing).
 
-The Phase 6H TypeScript bundle was emitted through Bun and the verified existing Exact HTML's script and critical CSS references were updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
+The Phase 6H2 TypeScript bundle was emitted through Bun and reproduced byte-for-byte; only the verified existing Exact HTML's script fingerprint changed because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
 
 </details>
 
