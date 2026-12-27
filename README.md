@@ -25,6 +25,7 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 | **Memory Finder** | Find an author-opted-in story by words or meaning, filter reviewed topics and jump to its original cassette timestamp. |
 | **Private notes** | Write a note for your own recording, or explicitly request a Dictate draft from a clip up to 30 seconds; review, edit and save it privately. |
 | **Family letters** | Scan one handwritten recipe or letter, review its private OCR draft, and share only the corrected text with your station if you choose. |
+| **Localized recordings** | Request one preset-voice translation of your own 1–15 second, single-speaker recording. Keep the original and privately review the audio and timed captions before choosing to share. |
 
 A real interactive radio built with Three.js: machined tuning knob, recessed mechanical buttons, live LCD, recording lamp and moving cassette reels. Responsive semantic controls, keyboard navigation, reduced motion and a CSS fallback remain available. No static device screenshot powers the interface.
 
@@ -32,7 +33,7 @@ A real interactive radio built with Three.js: machined tuning knob, recessed mec
 
 ## Sarvam integration
 
-**8 implemented · 4 live-tested · 4 offline-tested · 3 candidates.** The four newer integrations and their hosted release still need live verification; candidates are not claimed as completed.
+**9 implemented · 4 live-tested · 5 offline-tested · 2 candidates.** The five newer integrations and their hosted release still need live verification; candidates are not claimed as completed.
 
 | Sarvam product | Status | Purpose |
 | --- | --- | --- |
@@ -45,10 +46,10 @@ A real interactive radio built with Three.js: machined tuning knob, recessed mec
 | [Dictate](https://docs.sarvam.ai/api-reference/dictate/clip) | **Implemented · offline-tested** | `dictate-v1-2026-11-04` · `POST /v2/dictate` — explicitly selected recording (up to 30 seconds), editable private note and optional raw transcript review. Manual notes work without AI. |
 | [Document AI](https://docs.sarvam.ai/api-reference/doc-ai/job/parse) | **Implemented · offline-tested** | `sarvam-vision-v1` · `POST /doc-ai/v1/job/parse` and bounded status/results reads — one selected photo, editable private text, separately reviewed sharing. |
 | [Voice Agents](https://docs.sarvam.ai/voice-agents/overview) | Candidate | Authenticated, user-initiated spoken navigation for relatives who prefer voice. |
-| [Content Studio](https://docs.sarvam.ai/creative/studio-overview) | Candidate | Optional labelled localized editions of approved recordings, preserving originals; separate consent required for any cloning. |
-| [Cowork](https://www.sarvam.ai/indus-cowork/plans) | Candidate | Review-first weekly show planning through [Managed Agents](https://docs.sarvam.ai/managed-agents/overview), with explicitly shared context only. |
+| [Content Studio](https://docs.sarvam.ai/api-reference/creative-agents-dubbing/create-dub) | **Implemented · offline-tested** | Dubbing jobs · `POST /dubbing/jobs` → upload → start → status and audio/VTT exports. Single own-speaker clip, one language and preset Ishita; cloning explicitly disabled. Private review before sharing. |
+| [Cowork](https://www.sarvam.ai/indus-cowork/plans) | Candidate | Review-first weekly show planning through an entitled Cowork agent, with explicitly shared context only; not the same product as Managed Agents. |
 
-Implementation: [`backend/worker.py`](backend/worker.py) (`captions`, `host`, `produce`) · [language profiles](shared/languages.json) · [manifest-based host status](frontend/host-status.ts). [Memory provider adapter](backend/memory.py) implements separate embedding search and Prism decisions; this is not another claim for the existing 105B call. [Dictate adapter](backend/dictate.py) implements an independent multipart clip request; [Document AI adapter](backend/document_ai.py) handles asynchronous one-page OCR.
+Implementation: [`backend/worker.py`](backend/worker.py) (`captions`, `host`, `produce`) · [language profiles](shared/languages.json) · [manifest-based host status](frontend/host-status.ts). [Memory provider adapter](backend/memory.py) implements separate embedding search and Prism decisions; this is not another claim for the existing 105B call. [Dictate adapter](backend/dictate.py) implements an independent multipart clip request; [Document AI adapter](backend/document_ai.py) handles asynchronous one-page OCR. [Content Studio adapter](backend/dubbing.py) uses documented one-job preset-voice localization with bounded polling and exact signed media paths.
 
 ## Architecture
 
@@ -76,6 +77,8 @@ flowchart TD
     DI -->|Author edits and saves| PN["Author-only private note"]
     A -->|Selected photo + explicit consent| DOC["Document AI · private OCR draft"]
     DOC -->|Author reviews| FL["Family letters · optional text sharing"]
+    O -->|Single own voice + explicit consent| DU["Content Studio · separate preset voice + captions"]
+    DU -->|Author reviews and explicitly shares| LC["Localized recordings"]
 ```
 
 | Layer | Source |
@@ -87,6 +90,7 @@ flowchart TD
 | Memory Finder | [Memory adapter](backend/memory.py), [private v3 migration](scripts/sql/memory-v3.sql) |
 | Private notes | [Dictate adapter](backend/dictate.py), [private v4 migration](scripts/sql/private-notes-v4.sql) |
 | Family letters | [Document AI adapter](backend/document_ai.py), [private v5 migration](scripts/sql/family-letters-v5.sql) |
+| Localized recordings | [Content Studio adapter](backend/dubbing.py), [private v6 migration](scripts/sql/localized-drops-v6.sql) |
 | Hybrid mobile clients | [iOS](ios/), [Android](android/), [native guide](docs/NATIVE-CLIENTS.md) |
 
 Unique station/day keys, episode leases, revisions and idempotent uploads protect against duplicate jobs and stale media. FFmpeg assembles actual audio with segment timings. One web client serves browser and native development hosts.
@@ -99,7 +103,8 @@ Unique station/day keys, episode leases, revisions and idempotent uploads protec
 - Provider keys are server-only; cached captions and bounded requests limit consumption. Host status reflects actual narration in the episode manifest.
 - Memory Finder has separate, default-off author consent. Search by words stays on FREQ; explicit meaning search sends the query and permitted ready captions to Sarvam. Private replies and unconsented recordings are excluded. Revocation/deletion clears derived data; earlier provider requests cannot be recalled.
 - Private notes are accessible only to the recording author while authorized. Each Dictate request needs separate consent, sends only that selected recording, and keeps provider text unsaved until review. Notes never enter Memory Finder or private replies. Removal of the source recording, consent withdrawal or member removal clears its note.
-- Family letters accept only one JPEG/PNG photo (≤4 MB, ≤12 MP), strip its metadata before explicit Document AI submission, and never persist the original in FREQ. [Sarvam documents an eight-day retention window](https://docs.sarvam.ai/doc-ai/parse/response-format). OCR text is a private author-only draft until the author reviews and explicitly shares it with current members. It is never indexed or added to broadcasts; delete or make it private again at any time. Already viewed copies and submitted photos cannot be recalled.
+- Family letters accept only one JPEG/PNG photo (≤4 MB, ≤12 MP), strip its metadata before explicit Document AI submission, and never persist the original in FREQ. [Sarvam’s API docs specify an eight-day retention window](https://docs.sarvam.ai/doc-ai/parse/response-format); its [general retention guide](https://docs.sarvam.ai/doc-ai/resources/data-retention) lists 45 days by default, so policy may vary. OCR text is a private author-only draft until the author reviews and explicitly shares it with current members. It is never indexed or added to broadcasts; delete or make it private again at any time. Already viewed copies and submitted photos cannot be recalled.
+- Localized copies require explicit permission for one recording containing only the author’s voice (1–15 seconds). One different language, one preset synthetic voice, cloning and editor workflow disabled. The original recording and broadcast never change. Audio/VTT review is private until separate explicit sharing within current membership; making private, source deletion, withdrawal or membership removal revoke future FREQ access. The provider may retain submitted audio under its policy; [current listed price](https://docs.sarvam.ai/creative/api/dubbing/overview) is ₹40/minute per target (about ₹10 before GST for 15 seconds). No automatic resubmission or live proof of this integration.
 - Deleting a voice drop or withdrawing consent invalidates and rebuilds affected episodes. Previously downloaded copies and already-submitted provider requests cannot be recalled.
 - No always-on microphone, automatic public sharing, voice cloning or claim of end-to-end encryption.
 
@@ -161,9 +166,9 @@ See [native clients](docs/NATIVE-CLIENTS.md) for installation, microphone permis
 <summary><b>Deploy with Supabase + Render Free</b></summary>
 
 1. Configure the dedicated Supabase Auth project, custom SMTP and code-only **Confirm sign up** and **Magic link** templates with `{{ .Token }}`; set the exact HTTPS redirect origin.
-2. Keep the existing private `freq` Storage bucket. This release requires **schema v5**, with 15 RLS-protected server-only tables. Follow the ledger in order: [v2→v3](scripts/sql/memory-v3.sql), [v3→v4](scripts/sql/private-notes-v4.sql), [v4→v5](scripts/sql/family-letters-v5.sql), skipping already-completed versions. Coordinate backup, idle maintenance and the matching deploy. No backfill or silent migration; old runtimes cannot restart against newer schemas. [Deployment gate](docs/RENDER.md#phase-6d-family-letters-migration).
+2. Keep the existing private `freq` Storage bucket. This release requires **schema v6**, with 16 RLS-protected server-only tables. Follow the ledger in order: [v2→v3](scripts/sql/memory-v3.sql), [v3→v4](scripts/sql/private-notes-v4.sql), [v4→v5](scripts/sql/family-letters-v5.sql), [v5→v6](scripts/sql/localized-drops-v6.sql), skipping already-completed versions. Coordinate backup, idle maintenance and the matching deploy. No backfill or silent migration; old runtimes cannot restart against newer schemas. [Deployment gate](docs/RENDER.md#phase-6e-localized-recordings-migration).
 3. Deploy the reviewed `dist/` to one Docker web service; [the supervisor](scripts/serve-render.py) starts one API and one bounded episode worker. Configure runtime Secret Files, not client variables or committed keys.
-4. Optional: on schema v3, v4 or v5, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). The app safely falls back to polling until installation is verified.
+4. Optional: on schema v3, v4, v5 or v6, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). The app safely falls back to polling until installation is verified.
 5. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
 
 See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the service only for eligible or recoverable jobs, not artificial keep-alive traffic. Free-tier sleeping, project pausing, cold starts and quotas mean exact broadcast time is not guaranteed.
@@ -175,8 +180,8 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | 49/49 tests passed, including disposable PostgreSQL v3/v4/v5 migrations, exact bounded Document AI transport and photo normalization, private letter/notes isolation and revocation, Realtime and scheduler. The five new tests passed again after final summary-query refinement. |
-| **Client** | TypeScript and 8/8 unit/control checks passed. Final bundle: 31 ordinary Chromium scenarios and all four guarded fake-provider journeys passed, including Document AI photo selection, private OCR review, sharing and deletion. Prior native source checks are separate. |
+| **Backend** | 55/55 tests passed, including disposable PostgreSQL v3–v6 migrations, bounded Content Studio transport, no-cloning response validation, consent/review, source preservation and late revocation, plus existing private letters/notes, Realtime and scheduler. |
+| **Client** | TypeScript and 8/8 unit/control checks passed. Final bundle: 32 ordinary Chromium scenarios and all five guarded fake-provider journeys passed, including private localization consent, reload/status recovery, playable audio and caption review, explicit share, make private and delete. Prior native source checks are separate. |
 | **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
 | **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
 
@@ -196,7 +201,7 @@ Browser tests require a fresh disposable local fixture on port 4187, with real h
 TEST_ORIGIN=http://127.0.0.1:4187 bun run test --workers=1
 ```
 
-The harness rejects port 8000 and hosted origins. Dedicated AI fixtures use [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py) and [mocked memory/Dictate/Document AI API](tests/fixtures/fake-memory-api.py), never real credentials; ordinary browser runs skip the four guarded provider cases. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
+The harness rejects port 8000 and hosted origins. Dedicated AI fixtures use [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py) and [mocked memory/Dictate/Document AI/Content Studio API](tests/fixtures/fake-memory-api.py), never real credentials; ordinary browser runs skip the guarded provider cases. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
 
 Optional real-provider smoke commands require explicit authorization and confirmed prepaid credit:
 
@@ -207,11 +212,11 @@ FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py -
 
 Use an approved private server key and synthetic audio only. These cap requests at five and forty respectively, and do not top up credit. [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing).
 
-The Phase 6D TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
+The Phase 6E TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
 
 </details>
 
-**Remaining gates:** actual hosted v5 and live Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
+**Remaining gates:** actual hosted v6 and live Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
 
 ---
 

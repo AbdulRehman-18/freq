@@ -299,6 +299,9 @@ def test_private_realtime_routes_only_committed_opaque_user_refreshes(pg):
             db.execute("create table freq.family_letters(id text primary key,body text);alter table freq.family_letters enable row level security;insert into freq.schema_migrations values(5,0)")
             db.execute(script)
             clear();db.execute("insert into freq.family_letters values ('l','Private letter not broadcast')");assert events()==[]
+            db.execute("create table freq.localized_drops(id text primary key,audio text);alter table freq.localized_drops enable row level security;insert into freq.schema_migrations values(6,0)")
+            db.execute(script)
+            clear();db.execute("insert into freq.localized_drops values ('l','opaque-audio')");assert events()==[]
             db.execute("alter table freq.members disable trigger freq_refresh_members");assert not realtime_ready(q)
     finally:
         pg.execute("drop database "+dbname)
@@ -377,4 +380,44 @@ def test_family_letters_v5_additive_migration_and_private_grants(pg):
             db.execute(script);assert db.execute("select title from freq.family_letters").fetchone()["title"]=="Fictional letter"
             db.execute("delete from freq.stations where id='fictional-station'")
             assert not db.execute("select * from freq.family_letters").fetchall()
+    finally:pg.execute("drop database "+database)
+
+
+def test_localized_drops_v6_additive_migration_and_private_grants(pg):
+    import psycopg
+    from psycopg.rows import dict_row
+    from backend.server_security import verify_existing_freq_schema
+    from uuid import uuid4
+    database="freq_localized_"+uuid4().hex[:12];pg.execute("create database "+database)
+    try:
+        with psycopg.connect(host=pg.info.host,port=pg.info.port,user=pg.info.user,dbname=database,autocommit=True,row_factory=dict_row) as db:
+            db.execute("create schema freq")
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status"}
+            for name in sorted(expected):
+                fields="version integer primary key, applied double precision" if name=="schema_migrations" else "id text primary key"
+                db.execute(f"create table freq.{name} ({fields});alter table freq.{name} enable row level security")
+            db.execute("revoke all on schema freq from public,anon,authenticated,service_role;revoke all on all tables in schema freq from public,anon,authenticated,service_role")
+            db.execute("insert into freq.schema_migrations values(1,0),(2,0);insert into freq.drops values('fictional-recording');insert into freq.stations values('fictional-station')")
+            for filename in ("memory-v3.sql","private-notes-v4.sql","family-letters-v5.sql"):
+                db.execute((ROOT/"scripts/sql"/filename).read_text())
+            db.execute("insert into freq.family_letters(id,station,author,version,title,scan_status,created) values('l','fictional-station','a','v','Fictional letter','saved',0)")
+            script=(ROOT/"scripts/sql/localized-drops-v6.sql").read_text()
+            db.execute("grant select on freq.family_letters to service_role")
+            with pytest.raises(psycopg.Error):db.execute(script)
+            db.execute("rollback;revoke select on freq.family_letters from service_role")
+            assert db.execute("select max(version) as v from freq.schema_migrations").fetchone()["v"]==5
+            db.execute(script);db.execute(script)
+            assert db.execute("select title from freq.family_letters").fetchone()["title"]=="Fictional letter"
+            def q(query,**args):return db.execute(query.replace(":role","%(role)s"),args or None).fetchall()
+            current=expected|{"story_memory","private_notes","family_letters","localized_drops"}
+            verify_existing_freq_schema(q,current,6)
+            db.execute("grant select on freq.localized_drops to service_role")
+            with pytest.raises(RuntimeError):verify_existing_freq_schema(q,current,6)
+            with pytest.raises(psycopg.Error):db.execute(script)
+            db.execute("rollback;revoke select on freq.localized_drops from service_role")
+            db.execute("insert into freq.localized_drops(id,drop_id,version,target,status,source_duration,created) values('c','fictional-recording','v','hi-IN','pending',5,0)")
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                db.execute("insert into freq.localized_drops(id,drop_id,version,target,status,source_duration,created) values('c2','fictional-recording','v','hi-IN','pending',5,0)")
+            db.execute(script);db.execute("delete from freq.drops where id='fictional-recording'")
+            assert not db.execute("select * from freq.localized_drops").fetchall()
     finally:pg.execute("drop database "+database)

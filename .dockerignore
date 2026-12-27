@@ -12,6 +12,7 @@ backend/*
 !backend/memory.py
 !backend/dictate.py
 !backend/document_ai.py
+!backend/dubbing.py
 !shared/
 shared/*
 !shared/languages.json

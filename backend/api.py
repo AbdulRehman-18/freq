@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import memory, dictate, document_ai
+from . import memory, dictate, document_ai, dubbing
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid, realtime_ready,
@@ -48,7 +48,7 @@ db = create_engine(
 )
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MAX_EPISODE_CLIPS = 24
 MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
@@ -107,6 +107,7 @@ additional_schema = {
     "story_memory": "drop_id text primary key references drops(id) on delete cascade, permission_id text not null, category text not null default 'uncategorized', embedding_key text, embedding text, prism_key text, suggestion text",
     "private_notes": "drop_id text primary key references drops(id) on delete cascade, version text not null, note_text text not null default '', generation text, generation_until double precision not null default 0",
     "family_letters": "id text primary key, station text not null references stations(id) on delete cascade, author text not null, version text not null, title text not null, body text not null default '', shared integer not null default 0 check(shared in (0,1)), scan_status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, created double precision not null",
+    "localized_drops": "id text primary key, drop_id text not null unique references drops(id) on delete cascade, version text not null, target text not null, status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, audio text, captions text not null default '[]', shared integer not null default 0 check(shared in (0,1)), source_duration double precision not null, created double precision not null",
 }
 indexes = [
     "create index if not exists member_person_idx on members(person,station)",
@@ -159,11 +160,13 @@ def init():
                 q("revoke all on story_memory from service_role")
                 q("revoke all on private_notes from service_role")
                 q("revoke all on family_letters from service_role")
+                q("revoke all on localized_drops from service_role")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (3,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (4,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (5,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (6,:at) on conflict do nothing", at=time.time())
         if hosted:
             verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
@@ -457,7 +460,7 @@ def state(u=User):
             for person in s["members"]:
                 person["has_pending"]=bool(person["has_pending"])
             s["drops"] = q(
-                """select d.id,d.episode,d.created,d.consent,case when m.drop_id is null then 0 else 1 end as memory_enabled,
+                """select d.id,d.episode,d.created,d.consent,d.lang,case when m.drop_id is null then 0 else 1 end as memory_enabled,
                     m.category as memory_category,n.version as private_note_version
                     from drops d left join story_memory m on m.drop_id=d.id left join private_notes n on n.drop_id=d.id
                     where d.station=:s and d.author=:u order by d.created desc""",
@@ -616,12 +619,18 @@ def purge(q, *keys):
             q("delete from object_staging where audio=:k", k=key)
 
 
+def remove_localization(q,d):
+    for row in q("delete from localized_drops where drop_id=:d returning audio",d=d):
+        purge(q,row["audio"])
+
+
 def remove(q, d):
     for r in q("delete from replies where source=:d returning audio", d=d["id"]):
         purge(q, r["audio"])
     purge(q, d["original"], d["audio"])
     q("delete from story_memory where drop_id=:d",d=d["id"])
     q("delete from private_notes where drop_id=:d",d=d["id"])
+    remove_localization(q,d["id"])
     q("delete from drops where id=:d", d=d["id"])
     if e := d["episode"]:
         invalidate_episode(q,e)
@@ -676,6 +685,7 @@ def withdraw_consent(d: str, u=User):
         q("delete from story_memory where drop_id=:d",d=d)
         # Explicit withdrawal clears notes and invalidates any late Dictate draft.
         q("delete from private_notes where drop_id=:d",d=d)
+        remove_localization(q,d)
         if row["consent"]:
             q("update drops set consent=0,captions='{}' where id=:d",d=d)
             if row["episode"]:
@@ -1454,6 +1464,241 @@ def delete_letter(l:str,data:LetterVersion,u=User):
     return {"deleted":True}
 
 
+# Independent localized copies. Source audio, episodes, captions, reply and
+# Memory Finder data remain unchanged. Only current author can upload/approve.
+class LocalizeDrop(BaseModel):
+    request_id: UUID
+    target: str = Field(max_length=16)
+    consent: StrictBool
+    single_speaker: StrictBool
+
+
+class LocalVersion(BaseModel):
+    version: str = Field(min_length=1,max_length=64)
+
+
+class ShareLocalization(LocalVersion):
+    shared: StrictBool
+    reviewed: StrictBool = False
+
+
+def local_row(q,l,u,author=False,write=False):
+    def fetch():
+        return q("""select l.*,d.station,d.author,d.audio as source_audio,d.consent as source_consent,d.lang as source_lang
+                  from localized_drops l join drops d on d.id=l.drop_id where l.id=:l""",l=l)
+    rows=fetch()
+    check(rows and (rows[0]["author"]==u or (not author and rows[0]["status"]=="ready" and rows[0]["shared"]==1)))
+    if write:
+        lock_station(q,rows[0]["station"])
+        rows=fetch();check(rows and rows[0]["author"]==u)
+    member(q,rows[0]["station"],u)
+    return rows[0]
+
+
+def local_public(q,row,u,full=True):
+    mine=row["author"]==u
+    now=time.time();state=row["status"]
+    if row["poll_after"]<=now and state in ("creating","uploading"):state="unknown"
+    elif row["poll_after"]<=now and state=="starting":state="checking"
+    if state in ("pending","checking") and row["created"]+dubbing.TTL<=now:state="unavailable"
+    if "author_name" in row:name=row["author_name"]
+    else:
+        names=q("select name from profiles where id=:a",a=row["author"])
+        name=names[0]["name"] if names else None
+    public={"id":row["id"],"drop":row["drop_id"],"target":row["target"],"source":row["source_lang"],
+            "author":name or "Family member","mine":mine,"shared":row["shared"]==1,"status":state,
+            "created":row["created"],"source_duration":row["source_duration"],"audio_ready":state=="ready" and bool(row.get("audio"))}
+    if mine:public.update(version=row["version"],poll_after=row["poll_after"])
+    if full and state=="ready":
+        public["captions"]=json.loads(row["captions"])
+    return public
+
+
+def local_existing(q,d,u,key):
+    req=q("select * from upload_requests where id=:k",k=key)
+    if not req:return None
+    check(req[0]==dict(id=key,actor=u,kind="localization",target=d),"Request already used for another action",409)
+    row=q("select id from localized_drops where id=:k and drop_id=:d",k=key,d=d)
+    check(row,"Localized copy was deleted. Confirm a new request to create another.",409)
+    return local_public(q,local_row(q,key,u,True),u)
+
+
+def local_fence(q,l,u,generation,states,source):
+    row=local_row(q,l,u,True,True)
+    check(row["operation"]==generation and row["status"] in states and
+          (row["source_audio"],row["source_consent"],row["source_lang"])==source,
+          "Recording or consent changed; localized output discarded",409)
+    return row
+
+
+@app.get("/drops/{d}/localization")
+def read_own_localization(d:str,u=User):
+    with transaction(write=False) as q:
+        source=note_source(q,d,u)
+        rows=q("select id from localized_drops where drop_id=:d",d=d)
+        return {"source":source["lang"],"localization":local_public(q,local_row(q,rows[0]["id"],u,True),u) if rows else None}
+
+
+@app.get("/stations/{s}/localizations")
+def station_localizations(s:str,u=User):
+    with transaction(write=False) as q:
+        member(q,s,u)
+        rows=q("""select l.id,l.drop_id,l.target,l.version,l.status,l.shared,l.poll_after,l.created,l.source_duration,
+                  l.audio,d.lang as source_lang,d.author,p.name as author_name
+                  from localized_drops l join drops d on d.id=l.drop_id left join profiles p on p.id=d.author
+                  where d.station=:s and (d.author=:u or (l.shared=1 and l.status='ready')) order by l.created desc limit 100""",s=s,u=u)
+        return [local_public(q,row,u,False) for row in rows]
+
+
+@app.get("/localizations/{l}")
+def read_localization(l:str,u=User):
+    with transaction(write=False) as q:
+        return local_public(q,local_row(q,l,u),u)
+
+
+@app.post("/drops/{d}/localize")
+def create_localization(d:str,data:LocalizeDrop,u=User):
+    check(data.consent is True and data.single_speaker is True,
+          "Confirm that this recording contains only your own voice and consent to send it to Sarvam Content Studio.",422)
+    check(data.target in langs,"Unsupported target language",422)
+    key=digest("localization:"+u+str(data.request_id))
+    with transaction(write=False) as q:
+        source=note_source(q,d,u)
+        existing=local_existing(q,d,u,key)
+        if existing:return existing
+        check(source["lang"]!=data.target,"Choose a different target language",422)
+        check(not q("select id from localized_drops where drop_id=:d",d=d),"Delete the existing localized copy before requesting another",409)
+    check(dubbing.configured(),"Content Studio is unavailable; your original recording remains unchanged.",409)
+    try:pcm=obj(source["audio"])
+    except (httpx.HTTPError,OSError,ValueError):raise HTTPException(409,"Original recording unavailable") from None
+    try:wav=dubbing.wav_source(pcm)
+    except ValueError as error:raise HTTPException(422,str(error)) from None
+    duration=len(pcm)/48000;del pcm
+    if not memory._slots.acquire(blocking=False):
+        raise HTTPException(429,"AI processing is busy. Retry this same request.")
+    generation=uid();snapshot=(source["audio"],source["consent"],source["lang"])
+    def phase(states,next_state,job=None):
+        with transaction() as q:
+            local_fence(q,key,u,generation,states,snapshot)
+            q("update localized_drops set status=:state,job_id=:job,poll_after=:next where id=:k",
+              state=next_state,job=job,next=time.time()+120,k=key)
+    def finish(states,result,job=None):
+        with transaction() as q:
+            local_fence(q,key,u,generation,states,snapshot)
+            q("update localized_drops set status=:state,job_id=:job,operation=null,poll_after=:next,version=:v where id=:k",
+              state=result,job=job,next=time.time()+4 if result in ("pending","checking") else 0,v=uid(),k=key)
+            return local_public(q,local_row(q,key,u,True),u)
+    try:
+        with transaction() as q:
+            check(note_source(q,d,u,True)==source,"Recording permission changed",409)
+            existing=local_existing(q,d,u,key)
+            if existing:return existing
+            check(not q("select id from localized_drops where drop_id=:d",d=d),"Delete the existing localized copy before requesting another",409)
+            own=q("""select count(*) as n from localized_drops l join drops d on d.id=l.drop_id
+                      where d.author=:u and d.station=:s""",u=u,s=source["station"])[0]["n"]
+            check(own<10,"Private localization limit reached; delete an unused copy first.",429)
+            check(memory._reserve(u),"AI request limit reached. Retry later.",429)
+            q("insert into upload_requests values (:k,:u,'localization',:d)",k=key,u=u,d=d)
+            q("""insert into localized_drops(id,drop_id,version,target,status,operation,poll_after,source_duration,created)
+                 values (:k,:d,:v,:target,'creating',:g,:next,:duration,:t)""",
+              k=key,d=d,v=uid(),target=data.target,g=generation,next=time.time()+120,duration=duration,t=time.time())
+        # Before each mutation, the durable stage fence is current. No URLs,
+        # provider details, raw audio or result contents are logged.
+        created=dubbing.create(source["lang"],data.target)
+        if created["status"]!="created":
+            return finish(("creating",),created["status"])
+        job=created["job_id"]
+        phase(("creating",),"uploading",job)
+        uploaded=dubbing.upload(job,created["upload_url"],wav)
+        del wav
+        if uploaded!="uploaded":return finish(("uploading",),uploaded)
+        phase(("uploading",),"starting",job)
+        started=dubbing.start(job)
+        return finish(("starting",),started,job if started in ("pending","checking") else None)
+    finally:
+        memory._slots.release()
+
+
+@app.post("/localizations/{l}/poll")
+def poll_localization(l:str,u=User):
+    generation=uid();now=time.time()
+    with transaction(write=False) as q:
+        row=local_row(q,l,u,True)
+        if row["status"] not in ("creating","uploading","starting","checking","pending") or row["poll_after"]>now:
+            return local_public(q,row,u)
+    if not memory._slots.acquire(blocking=False):
+        with transaction(write=False) as q:return local_public(q,local_row(q,l,u,True),u)
+    staged=None
+    try:
+        with transaction() as q:
+            row=local_row(q,l,u,True,True)
+            if row["poll_after"]>now:return local_public(q,row,u)
+            if row["status"] in ("creating","uploading"):
+                q("update localized_drops set status='unknown',job_id=null,operation=null,version=:v where id=:l",v=uid(),l=l)
+                return local_public(q,local_row(q,l,u,True),u)
+            if row["status"] not in ("starting","checking","pending"):return local_public(q,row,u)
+            if row["poll_count"]>=dubbing.MAX_POLLS or row["created"]+dubbing.TTL<=now or not dubbing.valid_job(row["job_id"]):
+                q("update localized_drops set status='unavailable',job_id=null,operation=null,version=:v where id=:l",v=uid(),l=l)
+                return local_public(q,local_row(q,l,u,True),u)
+            snapshot=(row["source_audio"],row["source_consent"],row["source_lang"])
+            job,target=row["job_id"],row["target"]
+            q("update localized_drops set status='pending',operation=:g,poll_after=:next,poll_count=poll_count+1 where id=:l",
+              g=generation,next=now+180,l=l)
+        result=dubbing.inspect(job,target)
+        state=result["status"];caption_list=[]
+        if state=="exports":
+            with transaction() as q:local_fence(q,l,u,generation,("pending",),snapshot)
+            downloaded=dubbing.retrieve(job,target,result["urls"])
+            if downloaded is None:state="unavailable"
+            else:
+                raw,caption_list=downloaded
+                try:mp3=convert(convert(raw),encode=True)
+                except HTTPException:state="unavailable";caption_list=[]
+                else:
+                    with transaction() as q:local_fence(q,l,u,generation,("pending",),snapshot)
+                    staged=stage(mp3);state="ready"
+        with transaction() as q:
+            current=local_fence(q,l,u,generation,("pending",),snapshot)
+            check(current["job_id"]==job,"Localization changed",409)
+            if state=="pending":
+                q("update localized_drops set operation=null,poll_after=:next where id=:l",next=time.time()+5,l=l)
+            else:
+                q("""update localized_drops set status=:state,job_id=null,operation=null,poll_after=0,version=:v,
+                     audio=:audio,captions=:captions where id=:l""",state=state,v=uid(),audio=staged,
+                  captions=json.dumps(caption_list,ensure_ascii=False,separators=(",",":")),l=l)
+                if staged:promote(q,staged)
+            return local_public(q,local_row(q,l,u,True),u)
+    except Exception:
+        if staged:
+            try:
+                with transaction() as q:
+                    if q("select 1 from object_staging where audio=:k",k=staged):purge(q,staged)
+            except Exception:pass
+        raise
+    finally:
+        memory._slots.release()
+
+
+@app.post("/localizations/{l}/share")
+def share_localization(l:str,data:ShareLocalization,u=User):
+    check(not data.shared or data.reviewed is True,"Review the localized audio before sharing it.",422)
+    with transaction() as q:
+        row=local_row(q,l,u,True,True)
+        check(row["status"]=="ready" and row["audio"] and row["version"]==data.version,"Localized copy changed or is not ready",409)
+        q("update localized_drops set shared=:flag,version=:v where id=:l",flag=int(data.shared),v=uid(),l=l)
+        return local_public(q,local_row(q,l,u,True),u)
+
+
+@app.delete("/localizations/{l}")
+def delete_localization(l:str,data:LocalVersion,u=User):
+    with transaction() as q:
+        row=local_row(q,l,u,True,True)
+        check(row["version"]==data.version,"Localized copy changed. Reopen it before deleting.",409)
+        purge(q,row["audio"]);q("delete from localized_drops where id=:l",l=l)
+    clean()
+    return {"deleted":True}
+
+
 @app.get("/stations/{s}/episodes")
 def archive(s: str, u=User):
     with transaction(write=False) as q:
@@ -1489,7 +1734,7 @@ def listen(e: str, u=User):
 def media(key: str, u=User):
     def authorized(q):
         rows = q(
-            "select audio,station from episodes where id=:k and status='ready' union all select r.audio,d.station from replies r join drops d on r.source=d.id where r.id=:k and (r.sender=:u or r.recipient=:u)",
+            "select audio,station from episodes where id=:k and status='ready' union all select r.audio,d.station from replies r join drops d on r.source=d.id where r.id=:k and (r.sender=:u or r.recipient=:u) union all select l.audio,d.station from localized_drops l join drops d on d.id=l.drop_id where l.id=:k and l.status='ready' and (d.author=:u or l.shared=1)",
             k=key,u=u,
         )
         check(rows and rows[0]["audio"])

@@ -98,6 +98,16 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
             raise RuntimeError("Unexpected family letter schema or direct access; review before deployment")
 
 
+    if "localized_drops" in expected_tables:
+        grants=q("select has_table_privilege('service_role','freq.localized_drops','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as exposed")
+        policies=q("select policyname from pg_catalog.pg_policies where schemaname='freq' and tablename='localized_drops'")
+        columns=q("select column_name from information_schema.columns where table_schema='freq' and table_name='localized_drops'")
+        constraints=q("select contype,confdeltype from pg_catalog.pg_constraint where conrelid='freq.localized_drops'::regclass and (contype in ('p','u') or (contype='f' and confrelid='freq.drops'::regclass))")
+        if (grants[0]["exposed"] or policies or {r["column_name"] for r in columns}!={"id","drop_id","version","target","status","job_id","operation","poll_after","poll_count","audio","captions","shared","source_duration","created"}
+                or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="u" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)):
+            raise RuntimeError("Unexpected localization schema or direct access; review before deployment")
+
+
 def realtime_ready(q):
     """Read-only capability probe; unavailable/extra policies fail closed.
 

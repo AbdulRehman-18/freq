@@ -14,7 +14,7 @@ if (os.getenv("FREQ_MOCK_MEMORY")!="1" or os.getenv("SARVAM_API_KEY")!="fixture-
 sys.path.insert(0,str(root))
 import httpx
 import uvicorn
-from backend import api, memory, dictate, document_ai
+from backend import api, memory, dictate, document_ai, dubbing
 
 unit=[1.0]+[0.0]*767
 
@@ -75,4 +75,47 @@ def fake_document(method,path,**kw):
         {"text":"Add fresh herbs and stir slowly.","layout_tag":"paragraph","reading_order":2}
     ]}]}]},None
 document_ai._transport=fake_document
+# Content Studio is guarded in the same isolated synthetic runtime.
+import json,math,struct
+dub_jobs={}
+def fake_dub(method,url,auth=True,**kw):
+    assert os.environ.get("FREQ_MOCK_DUBBING")=="1" and url.startswith(dubbing.BASE)
+    path=url.removeprefix(dubbing.BASE)
+    def ok(data):return 200,json.dumps({"status":"success","data":data}).encode()
+    if path=="/jobs":
+        assert method=="POST" and auth
+        assert kw["json"]=={"src_lang":"en-IN","target_langs":["hi-IN"],"export_options":["audio","vtt"],"voice_cloning":False,"voice_id":"ishita","num_speakers":1,"pace_preset":"normal","editor_flow":False,"job_name":"FREQ single voice"}
+        job="dub_"+uuid4().hex;dub_jobs[job]=0
+        print("fake-dubbing: create once",flush=True)
+        return ok({"job_id":job,"upload_url":dubbing.BASE+"/uploads/"+job+"?sig=fixture","voice_cloning":False,"processing_started":False})
+    if path.startswith("/uploads/"):
+        job=path.split("/")[2].split("?")[0]
+        assert method=="PUT" and not auth and job in dub_jobs
+        assert kw["headers"]=={"Content-Type":"audio/wav","x-ms-blob-type":"BlockBlob"}
+        assert 1<=dubbing.wav_duration(kw["content"])<=15
+        print("fake-dubbing: upload once",flush=True)
+        return 200,b""
+    if path.startswith("/jobs/"):
+        _,job,action=path.strip("/").split("/")
+        assert auth and job in dub_jobs
+        if action=="start":
+            assert method=="POST" and dub_jobs[job]==0
+            dub_jobs[job]=1;print("fake-dubbing: start once",flush=True)
+            return ok({"job_id":job,"status":"processing"})
+        assert method=="GET"
+        if action=="live-status":
+            dub_jobs[job]+=1
+            return ok({"job_id":job,"status":"queued" if dub_jobs[job]==2 else "completed"})
+        assert action=="export-status" and kw["params"]=={"limit":5}
+        return ok({"exports":[{"target_language":"hi-IN","export_type":fmt,"status":"completed","is_stale":False,
+          "download_url":dubbing.BASE+f"/exports/{job}/hi-IN/{fmt}?sig=fixture"} for fmt in ("audio","vtt")]})
+    assert method=="GET" and not auth and path.startswith("/exports/")
+    _,job,lang,fmt=path.strip("/").split("/")
+    assert job in dub_jobs and lang=="hi-IN"
+    if fmt=="audio?sig=fixture":
+        # A synthetic PCM test signal, not any real voice or live provider output.
+        return 200,dubbing.wav_source(b"".join(struct.pack("<h",int(1000*math.sin(i/18))) for i in range(3*24000)))
+    assert fmt=="vtt?sig=fixture"
+    return 200,b"WEBVTT\n\n00:00:00.000 --> 00:00:02.500\nFictional localized words.\n"
+dubbing._transport=fake_dub
 uvicorn.run(api.app,host="127.0.0.1",port=4187,access_log=False,proxy_headers=False)

@@ -69,7 +69,7 @@ type Station = Person & {
   members: Person[];
   episodes: Episode[];
   pending: number;
-  drops: { id: string; created: number; episode: string; consent?: number; memory_enabled?:number; memory_category?:string|null; private_note_version?:string|null }[];
+  drops: { id: string; created: number; episode: string; lang?:string; consent?: number; memory_enabled?:number; memory_category?:string|null; private_note_version?:string|null }[];
   links: { token: string; remaining: number; expires?:number }[];
   next_broadcast?:BroadcastSlot;
 };
@@ -77,6 +77,8 @@ const memoryTopics:Record<string,string>={uncategorized:"Uncategorized",daily:"D
 type MemoryHit={segment:string;episode:string;revision:number;day:string;name:string;start:number;end:number;category:string;excerpt:string};
 type MemoryResponse={mode:"keyword"|"semantic";reason:string|null;searched:number;limit:number;results:MemoryHit[]};
 type FamilyLetter={id:string;title:string;body?:string;created:number;author:string;mine:boolean;shared:boolean;status:string;version?:string;poll_after?:number};
+type LocalizedCue={start:number;end:number;text:string};
+type Localization={id:string;drop:string;target:string;source:string;author:string;mine:boolean;shared:boolean;status:string;created:number;source_duration:number;audio_ready:boolean;version?:string;poll_after?:number;captions?:LocalizedCue[]};
 function topicSelect(selected="",any=false){
   const picker=el("select");
   if(any)picker.add(new Option("Any topic",""));
@@ -131,7 +133,7 @@ async function api(
       method,cache:"no-store",
       headers:{"X-Freq":"1",Authorization:"Bearer "+token,...(body&&!multipart?{"Content-Type":"application/json"}:{})},
       body:multipart?body:JSON.stringify(body),
-      signal:AbortSignal.timeout(multipart?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")||path.endsWith("/poll")?60000:20000),
+      signal:AbortSignal.timeout(multipart||path.endsWith("/localize")||path.startsWith("localizations/")&&path.endsWith("/poll")?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")||path.endsWith("/poll")?60000:20000),
     });
   } catch(error) {
     const timedOut=error instanceof DOMException&&(error.name==="TimeoutError"||error.name==="AbortError");
@@ -334,6 +336,7 @@ let cleanup: Run = () => {},
 let panelStateRefresh:((invalidated?:boolean)=>void)|undefined;
 let privateNoteId:string|undefined;
 let familyLetterId:string|undefined;
+let localizationId:string|undefined,localizationDropId:string|undefined;
 let familyLetterMode:"scan"|"manual"="manual";
 const base = () => "stations/" + s!.id;
 const episodes = () => s?.episodes.filter((e) => e.status === "ready") || [];
@@ -951,7 +954,7 @@ function panel(title: string, back=false) {
   const live=getComputedStyle(dialog);
   const from={transform:live.transform,opacity:live.opacity};
   cleanup();cleanup=()=>{};panelStateRefresh=undefined;resetPanelMotion();
-  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" || title === "Family letters" || title === "Letter editor" ? "archive" :
+  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" || title === "Family letters" || title === "Letter editor" || title === "Localized recordings" ? "archive" :
     title === "Station settings" || title === "New station" ? "settings" : "radio";
   const variant = view === "radio" || title === "Letter editor" ? "sheet" : "page";
   if(previous&&previous!==title&&!back)panelTrail.push(previous);
@@ -1274,6 +1277,7 @@ function panel(title: string, back=false) {
     say("Every broadcast from " + s.name + " becomes a cassette.");
     item("Memory Finder",()=>panel("Memory Finder"),Search);
     item("Family letters",()=>panel("Family letters"),BookOpen);
+    item("Localized recordings",()=>panel("Localized recordings"),AudioLines);
     if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
     if(!episodes().length){
       const empty=el("div","","archive-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(CassetteTape,27));
@@ -1326,6 +1330,180 @@ function panel(title: string, back=false) {
         else say(date(e.day)+" · Awaiting station owner retry.");
       }
     }
+  }
+  if(title==="Localized recordings"){
+    const stationId=s.id,epoch=sessionEpoch;
+    let active=true,busy=false;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
+    say("Listen to a separately translated voice drop. The original recording and family radio broadcast are never replaced.");
+    const status=el("p","Loading localized recordings…","memory-status");status.setAttribute("role","status");
+    const list=el("div","","memory-results");
+    async function load(){
+      if(!current()||busy)return;busy=true;reload.disabled=true;status.textContent="Loading localized recordings…";list.replaceChildren();
+      try{
+        const rows=await api("stations/"+stationId+"/localizations") as Localization[];
+        if(!current())return;
+        status.textContent=rows.length?rows.length+" localized recording"+(rows.length===1?"":"s"):"No localized recordings yet";
+        if(!rows.length)list.append(el("p","Open My recordings to request a translated copy of your own short voice drop. Nothing is shared without your review.","privacy-note"));
+        for(const row of rows){
+          const button=action("",()=>{localizationId=row.id;localizationDropId=undefined;panel("Localized voice");},undefined,"memory-result");
+          const top=el("span","","memory-result-top");top.append(el("strong",languageName(row.target)),el("small",row.shared?"Shared with family":row.status==="ready"?"Private copy":"Private request"));
+          button.append(top,el("span",(row.mine?"By you":"By "+row.author)+" · synthetic preset voice","memory-excerpt"));list.append(button);
+        }
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Localized recordings unavailable.";}
+      finally{busy=false;if(current())reload.disabled=false;}
+    }
+    const reload=action("Reload recordings",()=>load(),RefreshCw,"secondary");
+    append(status,list,reload,action("My recordings",()=>panel("My recordings"),AudioLines,"secondary"));
+    cleanup=()=>{active=false;list.replaceChildren();};void load();return;
+  }
+  if(title==="Localized voice"){
+    const stationId=s.id,epoch=sessionEpoch,drop=localizationDropId;
+    let active=true,busy=false,loaded=false,entry:Localization|undefined,source=s.drops.find(d=>d.id===drop)?.lang||"";
+    let timer:number|undefined,requestId=crypto.randomUUID(),mediaUrl="",lastRead=0,loadingMedia=false;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
+    const status=el("p","Loading localized voice…","memory-status");status.setAttribute("role","status");
+    const createForm=el("div","","letter-form"),target=language("hi-IN");
+    const self=el("input"),consent=el("input");self.type=consent.type="checkbox";
+    const selfField=field("This recording contains only my own voice.",self);selfField.className="opt";
+    const consentField=field("I permit Sarvam Content Studio to process this recording into one translated copy.",consent);consentField.className="opt";
+    const sourceLabel=el("p","","privacy-note");
+    const description=el("p","Use a preset synthetic narrator (Ishita), not a clone of your voice. Only a single 1–15 second recording and one different language are allowed. The current listed rate is ₹40/minute per target, up to about ₹10 before GST for 15 seconds; this uses server credits. Sarvam may retain submitted audio according to its workspace/product policy. FREQ cannot recall a submitted copy.","privacy-note");
+    const clearTimer=()=>{if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
+    const awaiting=()=>entry&&["creating","uploading","starting","checking","pending"].includes(entry.status);
+    function schedule(){
+      clearTimer();if(!current()||busy||document.hidden||!entry?.mine||!awaiting())return;
+      const wait=Math.max(3000,Math.min(15000,((entry.poll_after??0)*1000-Date.now())+250));
+      timer=window.setTimeout(()=>{void poll();},wait);
+    }
+    const player=el("audio");player.controls=true;player.preload="metadata";player.hidden=true;
+    const currentCue=el("p","","localized-cue");currentCue.hidden=true;currentCue.setAttribute("aria-live","off");
+    const transcript=el("details","","private-note-transcript");transcript.hidden=true;
+    const cueList=el("div","","localized-transcript");
+    transcript.append(el("summary","Review translated captions"),cueList);
+    const reviewed=el("input");reviewed.type="checkbox";
+    const reviewedField=field("I have listened to and reviewed this translated copy.",reviewed);reviewedField.className="opt";
+    const disposeAudio=()=>{
+      player.pause();player.removeAttribute("src");player.load();URL.revokeObjectURL(mediaUrl);mediaUrl="";player.hidden=true;currentCue.hidden=true;currentCue.textContent="";transcript.hidden=true;cueList.replaceChildren();
+    };
+    function update(){
+      const create=loaded&&!entry&&!!drop;
+      createForm.hidden=!create;
+      createButton.disabled=!create||busy||aiConfigured===false||!self.checked||!consent.checked||!target.value;
+      self.disabled=consent.disabled=target.disabled=busy||aiConfigured===false;
+      const ready=entry?.status==="ready"&&entry.audio_ready===true;
+      loadAudio.hidden=!ready||!!mediaUrl;loadAudio.disabled=busy||loadingMedia;
+      reviewedField.hidden=!ready||!entry?.mine||entry.shared;
+      share.hidden=!ready||!entry?.mine;share.disabled=busy||(!entry?.shared&&!reviewed.checked);
+      share.textContent=entry?.shared?"Make private":"Share localized copy";
+      deleteButton.hidden=!entry?.mine;deleteButton.disabled=busy;
+      checkStatus.hidden=!entry?.mine||!awaiting();checkStatus.disabled=busy;
+      retryRead.hidden=loaded;
+      schedule();
+    }
+    function show(result:Localization){
+      if(entry&&entry.id!==result.id)disposeAudio();
+      if(!result.audio_ready||result.status!=="ready")disposeAudio();
+      entry=result;loaded=true;source=result.source;localizationId=result.id;
+      sourceLabel.textContent="Original: "+languageName(source)+" · localized: "+languageName(result.target);
+      const messages:Record<string,string>={
+        creating:"Preparing a single preset-voice job. It will not be submitted twice.",
+        uploading:"Uploading your selected recording after consent.",
+        starting:"Starting the translated copy.",
+        checking:"Start outcome not confirmed. Checking the existing job, without starting it again.",
+        pending:"Translation is being prepared. Leave and return to check the same request.",
+        ready:result.shared?"Localized copy shared with this private family station.":"Private localized copy ready. Listen and review before sharing.",
+        unknown:"Request outcome unknown. FREQ will not create or start another job automatically.",
+        unavailable:"Localized copy unavailable. Your original voice remains unchanged."
+      };
+      status.textContent=messages[result.status]||"Localized copy unavailable.";
+      if(!result.mine)status.textContent="Shared by "+result.author+" · translated preset voice, not their original voice.";
+      if(result.status==="ready"){
+        cueList.replaceChildren();
+        for(const cue of result.captions||[]){const line=el("p");line.append(el("small",clock(cue.start)+"  "),el("span",cue.text));cueList.append(line);}
+        transcript.hidden=!cueList.childElementCount;
+      }
+      update();
+    }
+    async function read(){
+      if(!current()||busy)return;busy=true;lastRead=Date.now();update();
+      try{
+        if(localizationId){
+          const result=await api("localizations/"+localizationId) as Localization;
+          if(current())show(result);
+        }else if(drop){
+          const result=await api("drops/"+drop+"/localization");
+          if(!current())return;source=result.source;loaded=true;
+          if(result.localization){show(result.localization);return;}
+          entry=undefined;sourceLabel.textContent="Original language: "+languageName(source);
+          target.replaceChildren(new Option("Choose a different language",""));
+          for(const [code,label] of Object.entries(languages))if(code!==source)target.add(new Option(label,code));
+          target.value="";status.textContent=aiConfigured===false?"Content Studio is unavailable. Your original remains unchanged.":"Choose one language and review the permission before requesting a copy.";
+        }
+      }catch(error){if(current()){loaded=false;disposeAudio();entry=undefined;status.textContent=error instanceof Error?error.message:"Localized recording is no longer available.";}}
+      finally{busy=false;if(current())update();}
+    }
+    const createButton=action("Create localized copy",async()=>{
+      if(!current()||busy||!drop||!self.checked||!consent.checked||!target.value)return;
+      busy=true;status.textContent="Creating the authorized localized copy…";update();
+      try{
+        const result=await api("drops/"+drop+"/localize",{request_id:requestId,target:target.value,consent:true,single_speaker:true}) as Localization;
+        if(!current())return;self.checked=consent.checked=false;show(result);
+      }catch(error){if(current())status.textContent=(error instanceof Error?error.message:"Localization unavailable.")+" Retry the same request to recover it; do not create a duplicate.";}
+      finally{busy=false;if(current())update();}
+    },AudioLines,"primary");
+    async function poll(){
+      if(!current()||busy||!entry?.mine||!awaiting()||document.hidden)return;
+      busy=true;update();
+      try{const result=await api("localizations/"+entry.id+"/poll",{}) as Localization;if(current())show(result);}
+      catch(error){if(current())status.textContent=error instanceof Error?error.message:"Status temporarily unavailable. Check again later.";}
+      finally{busy=false;if(current())update();}
+    }
+    const loadAudio=action("Load localized audio",async()=>{
+      if(!entry?.audio_ready||loadingMedia||!current())return;loadingMedia=true;const id=entry.id;
+      try{
+        const blob=await api("audio/"+id) as Blob;
+        if(!current()||entry?.id!==id)return;
+        disposeAudio();mediaUrl=URL.createObjectURL(blob);player.src=mediaUrl;player.hidden=false;currentCue.hidden=false;
+        cueList.replaceChildren();for(const cue of entry.captions||[]){const line=el("p");line.append(el("small",clock(cue.start)+"  "),el("span",cue.text));cueList.append(line);}transcript.hidden=!cueList.childElementCount;
+        status.textContent="Ready to listen. This is a separate synthetic translation, not the original voice.";
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Audio unavailable.";}
+      finally{loadingMedia=false;if(current())update();}
+    },Play,"primary");
+    player.addEventListener("play",()=>audio.pause());
+    player.addEventListener("timeupdate",()=>{const cue=entry?.captions?.find(c=>c.start<=player.currentTime&&c.end>=player.currentTime);currentCue.textContent=cue?.text||"";});
+    const share=action("Share localized copy",async()=>{
+      if(!entry?.mine||busy||!entry.audio_ready)return;
+      const next=!entry.shared;if(next&&!reviewed.checked)return;
+      if(!confirm(next?"Share this reviewed synthetic translation, clearly labelled as a localized copy, with current family members?":"Make this copy private again? Already heard or copied audio cannot be recalled."))return;
+      busy=true;update();
+      try{const result=await api("localizations/"+entry.id+"/share",{version:entry.version,shared:next,reviewed:next&&reviewed.checked}) as Localization;if(current()){reviewed.checked=false;show(result);message(next?"Localized copy shared":"Localized copy made private","success");}}
+      catch(error){if(current())status.textContent=error instanceof Error?error.message:"Could not update sharing.";}
+      finally{busy=false;if(current())update();}
+    },Send,"secondary");
+    const checkStatus=action("Check status",()=>poll(),RefreshCw,"secondary");
+    const retryRead=action("Reload status",()=>read(),RefreshCw,"secondary");
+    const deleteButton=action("Delete localized copy",async()=>{
+      if(!entry?.mine||busy||!confirm("Delete this localized copy and stop future FREQ polling? Your original stays. Previously submitted provider data or already heard copies cannot be recalled."))return;
+      busy=true;update();
+      try{await api("localizations/"+entry.id,{version:entry.version},"DELETE");if(current()){disposeAudio();entry=undefined;localizationId=undefined;message("Localized copy deleted","success");if(drop)panel(title,true);else panel("Localized recordings",true);}}
+      catch(error){if(current())status.textContent=error instanceof Error?error.message:"Could not delete the copy.";}
+      finally{busy=false;if(current())update();}
+    },Trash2,"secondary");
+    createForm.append(field("Target language",target),description,selfField,consentField,createButton);
+    const controls=el("div","","memory-actions");controls.append(checkStatus,retryRead,deleteButton);
+    append(el("p","Separate localized voice · the original recording and broadcast stay unchanged.","privacy-note"),sourceLabel,createForm,status,loadAudio,player,currentCue,transcript,reviewedField,share,controls);
+    target.addEventListener("change",()=>{requestId=crypto.randomUUID();self.checked=consent.checked=false;update();});
+    self.addEventListener("change",update);consent.addEventListener("change",update);reviewed.addEventListener("change",update);
+    const visible=()=>{if(document.hidden){clearTimer();player.pause();}else if(current()){if(entry&&!entry.mine)void read();else schedule();}};
+    document.addEventListener("visibilitychange",visible);
+    cleanup=()=>{active=false;clearTimer();disposeAudio();document.removeEventListener("visibilitychange",visible);entry=undefined;};
+    panelStateRefresh=()=>{
+      if(!current()||busy)return;
+      if(drop&&!s?.drops.some(d=>d.id===drop)){disposeAudio();close(true);message("Original recording no longer available");return;}
+      if(entry&&!entry.mine&&Date.now()-lastRead>15000)void read();
+    };
+    update();void read();return;
   }
   if(title==="Family letters"){
     const stationId=s.id,epoch=sessionEpoch;
@@ -1393,7 +1571,7 @@ function panel(title: string, back=false) {
       consent.addEventListener("change",setState);
       if(aiConfigured===false)status.textContent="Document AI is unavailable here. You can still write a letter manually.";
       form.append(field("Photo (JPEG or PNG, up to 4 MB)",photo),field("Document language",language),field("Type of writing",kind),
-        el("p","FREQ. strips photo metadata and sends only one normalized page after consent. The original photo is not saved by FREQ. Sarvam Document AI documents an 8-day retention window. Do not upload someone else’s private papers without permission.","privacy-note"),
+        el("p","FREQ. strips photo metadata and sends only one normalized page after consent. The original photo is not saved by FREQ. Sarvam’s API docs report an 8-day retention window; its general retention guide lists 45 days by default and actual policy may vary. Do not upload someone else’s private papers without permission.","privacy-note"),
         consentLabel,status,scan,manual);
       append(form);cleanup=()=>{active=false;photo.value="";consent.checked=false;};setState();return;
     }
@@ -1617,8 +1795,9 @@ function panel(title: string, back=false) {
     if (!s.drops.length) say("No recordings yet.");
     for(const d of s.drops){
       const label=new Date(d.created*1000).toLocaleDateString()+" · "+(d.episode?"On tape":"Queued");
-      row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording, its private note and related replies? Downloaded copies cannot be recalled.",title));
+      row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording, its private note, localized copy and related replies? Downloaded copies cannot be recalled.",title));
       append(action("Private note",()=>{privateNoteId=d.id;panel("Private note");},AudioLines,"secondary private-note-open"));
+      append(action("Localize recording",()=>{localizationDropId=d.id;localizationId=undefined;panel("Localized voice");},AudioLines,"secondary private-note-open"));
       if(d.consent===1){
         const card=el("div","","memory-preference");
         card.append(el("strong",d.memory_enabled?"Shared in Memory Finder":"Not shared in Memory Finder"),el("p","Separate author permission for searchable captions and suggested topics. No private replies; you can stop sharing at any time.","privacy-note"));
@@ -1649,7 +1828,7 @@ function panel(title: string, back=false) {
         append(card);
       }
       if(d.consent===1)row(label+" · AI consent given","Withdraw AI consent",async()=>{
-        if(!confirm("Withdraw AI consent? Future AI processing stops. Generated captions, host narration, Memory Finder data and the linked private note are removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
+        if(!confirm("Withdraw AI consent? Future AI processing stops. Generated captions, host narration, Memory Finder data, the linked private note and any localized copy are removed; the original voice stays. Earlier provider requests cannot be recalled."))return;
         await api("drops/"+d.id+"/withdraw-consent",{}, "POST");await refresh();panel(title);message("AI consent withdrawn","success");
       });
     }
@@ -2305,7 +2484,7 @@ function clearAccount(){
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
   lockedSignIn=false;finishClose(false);
-  privateNoteId=undefined;familyLetterId=undefined;familyLetterMode="manual";data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
+  privateNoteId=undefined;familyLetterId=undefined;familyLetterMode="manual";localizationId=localizationDropId=undefined;data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
   if(setupDone)render();
   root.dataset.captions="false";button("cc").setAttribute("aria-pressed","false");
   connection(false);

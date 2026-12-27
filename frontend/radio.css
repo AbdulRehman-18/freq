@@ -1045,3 +1045,9 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 .root .letter-form textarea{resize:vertical;line-height:1.55}
 .root .letter-card strong{max-width:100%;overflow-wrap:anywhere}
 .root .letter-form .memory-actions button[hidden]{display:none}
+
+/* Localized voice stays a separate reviewed, protected player. */
+.root .letter-form[hidden],.root .localized-cue[hidden],.root audio[hidden],.root .opt[hidden]{display:none}
+.root .localized-cue{min-height:20px;color:#f1c79b;font-size:13px;line-height:1.5;min-width:0;overflow-wrap:anywhere}
+.root .localized-transcript{display:grid;gap:8px;padding:8px 0;overflow-wrap:anywhere}
+.root .localized-transcript small{color:#c6b7a1;font-variant-numeric:tabular-nums}

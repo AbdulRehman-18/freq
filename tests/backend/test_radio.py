@@ -1193,3 +1193,193 @@ def test_document_ai_real_transport_is_exact_and_bounded(monkeypatch):
     def excessive(*a,**kw):yield Oversize()
     monkeypatch.setattr(document_ai.httpx,"stream",excessive)
     assert document_ai._transport("GET","/x")== (0,None,None)
+
+
+def fiction_wav(seconds=3):
+    import math,struct
+    from backend import dubbing
+    return dubbing.wav_source(b"".join(struct.pack("<h",int(1000*math.sin(i/18))) for i in range(seconds*24000)))
+
+
+def fake_dubbing_transport(calls,job="dub_ab123456",target="hi-IN",start_unknown=False):
+    import json
+    from backend import dubbing
+    def transport(method,url,auth=True,**kw):
+        calls.append((method,url.split("?")[0]))
+        def ok(data):return 200,json.dumps({"status":"success","data":data}).encode()
+        path=url.removeprefix(dubbing.BASE)
+        if path=="/jobs":
+            assert method=="POST" and auth
+            assert kw["json"]=={"src_lang":"en-IN","target_langs":[target],"export_options":["audio","vtt"],"voice_cloning":False,"voice_id":"ishita","num_speakers":1,"pace_preset":"normal","editor_flow":False,"job_name":"FREQ single voice"}
+            return ok({"job_id":job,"upload_url":dubbing.BASE+"/uploads/"+job+"?sig=fixture","voice_cloning":False,"processing_started":False})
+        if path.startswith("/uploads/"):
+            assert method=="PUT" and not auth and path=="/uploads/"+job+"?sig=fixture"
+            assert kw["headers"]=={"Content-Type":"audio/wav","x-ms-blob-type":"BlockBlob"}
+            assert 1<=dubbing.wav_duration(kw["content"])<=15
+            return 200,b""
+        if path=="/jobs/"+job+"/start":
+            assert method=="POST" and auth
+            return (0,b"") if start_unknown else ok({"job_id":job,"status":"processing"})
+        if path=="/jobs/"+job+"/live-status":
+            assert method=="GET" and auth
+            return ok({"job_id":job,"status":"completed"})
+        if path=="/jobs/"+job+"/export-status":
+            assert method=="GET" and auth and kw["params"]=={"limit":5}
+            return ok({"exports":[{"target_language":target,"export_type":fmt,"status":"completed","is_stale":False,
+                "download_url":dubbing.BASE+f"/exports/{job}/{target}/{fmt}?sig=fixture"} for fmt in ("audio","vtt")]})
+        assert method=="GET" and not auth
+        if path==f"/exports/{job}/{target}/audio?sig=fixture":return 200,fiction_wav()
+        assert path==f"/exports/{job}/{target}/vtt?sig=fixture"
+        return 200,b"WEBVTT\n\n00:00:00.000 --> 00:00:02.500\nFictional localized words.\n"
+    return transport
+
+
+def test_content_studio_exact_flow_private_review_and_revoke(monkeypatch):
+    import hashlib
+    from backend import dubbing,memory
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    monkeypatch.setattr(memory,"_reserve",lambda actor:True)
+    owner,author,listener,outside=[account() for _ in range(4)]
+    s=station(owner);join(owner,s,author);join(owner,s,listener)
+    d=send(author,f"/stations/{s}/drops").json()
+    with api.transaction() as q:
+        src=q("select original,audio,lang from drops where id=:d",d=d)[0]
+    assert src["lang"]=="en-IN"
+    hashes={k:hashlib.sha256(api.obj(src[k])).hexdigest() for k in ("original","audio")}
+    calls=[];monkeypatch.setattr(dubbing,"_transport",fake_dubbing_transport(calls,target="or-IN"))
+    endpoint=f"/drops/{d}/localize"
+    body={"request_id":uuid4().hex,"target":"od-IN","consent":True,"single_speaker":True}
+    for actor in (owner,listener,outside):assert actor.post(endpoint,json=body).status_code==403
+    for change in ({"consent":False},{"single_speaker":False},{"single_speaker":"true"},{"target":"en-IN"}):
+        assert author.post(endpoint,json={**body,**change}).status_code==422
+    assert not calls
+    r=author.post(endpoint,json=body);assert r.is_success,r.text
+    pending=r.json();path="/localizations/"+pending["id"];audio="/audio/"+pending["id"]
+    assert pending["status"]=="pending" and not pending["shared"] and not pending["audio_ready"] and len(calls)==3
+    assert "job_id" not in pending and "fixture" not in r.text
+    assert author.post(endpoint,json=body).json()["id"]==pending["id"] and len(calls)==3
+    assert author.post(endpoint,json={**body,"request_id":uuid4().hex}).status_code==409
+    assert author.post(path+"/poll",json={}).json()["status"]=="pending" and len(calls)==3
+    assert listener.get(path).status_code==403
+    with api.transaction() as q:q("update localized_drops set poll_after=0 where id=:l",l=pending["id"])
+    r=author.post(path+"/poll",json={});assert r.is_success,r.text
+    ready=r.json();assert ready["status"]=="ready" and ready["audio_ready"] and not ready["shared"]
+    assert ready["captions"][0]["text"]=="Fictional localized words." and len(calls)==7
+    a=author.get(audio);assert a.is_success and a.headers["content-type"]=="audio/mpeg"
+    assert len(api.convert(a.content))>48000
+    assert listener.get(audio).status_code==403 and listener.get(f"/stations/{s}/localizations").json()==[]
+    assert author.post(path+"/share",json={"version":ready["version"],"shared":True}).status_code==422
+    assert owner.post(path+"/share",json={"version":ready["version"],"shared":True,"reviewed":True}).status_code==403
+    shared=author.post(path+"/share",json={"version":ready["version"],"shared":True,"reviewed":True}).json()
+    assert shared["shared"] and listener.get(audio).is_success and outside.get(audio).status_code==403
+    assert "version" not in listener.get(path).json() and len(listener.get(f"/stations/{s}/localizations").json())==1
+    assert author.post(path+"/share",json={"version":ready["version"],"shared":False}).status_code==409
+    private=author.post(path+"/share",json={"version":shared["version"],"shared":False}).json()
+    assert not private["shared"] and listener.get(audio).status_code==403
+    with api.transaction() as q:
+        object_id=q("select audio from localized_drops where id=:l",l=ready["id"])[0]["audio"]
+    assert author.request("DELETE",path,json={"version":private["version"]}).is_success
+    assert not (api.root/object_id).exists()
+    assert author.post(endpoint,json=body).status_code==409 and len(calls)==7
+    for k in hashes:assert hashlib.sha256(api.obj(src[k])).hexdigest()==hashes[k]
+
+
+def test_content_studio_no_clone_signed_paths_and_payload_validation(monkeypatch):
+    import json
+    import pytest
+    from backend import dubbing,memory
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    monkeypatch.setattr(memory,"_reserve",lambda actor:True)
+    author=account();s=station(author);d=send(author,f"/stations/{s}/drops").json()
+    calls=[];job="dub_ab123456";path="/dubbing/uploads/"+job
+    def bad(method,url,auth=True,**kw):
+        calls.append(method);assert method=="POST" and auth
+        return 200,json.dumps({"status":"success","data":{"job_id":job,"upload_url":"https://api.sarvam.ai"+path+"?sig=test","voice_cloning":True,"processing_started":False}}).encode()
+    monkeypatch.setattr(dubbing,"_transport",bad)
+    payload={"request_id":uuid4().hex,"target":"hi-IN","consent":True,"single_speaker":True}
+    r=author.post(f"/drops/{d}/localize",json=payload);assert r.is_success,r.text
+    assert r.json()["status"]=="unknown" and calls==["POST"]
+    assert author.post(f"/drops/{d}/localize",json=payload).json()["status"]=="unknown" and calls==["POST"]
+    assert dubbing.valid_signed("https://api.sarvam.ai"+path+"?sig=test",path)
+    for url in ("http://api.sarvam.ai"+path+"?sig=test","https://evil.test"+path+"?sig=test",
+                "https://api.sarvam.ai@evil.test"+path+"?sig=test","https://api.sarvam.ai/dubbing/uploads/other?sig=test",
+                "https://api.sarvam.ai"+path+"?sig=test#fragment","https://api.sarvam.ai"+path):
+        assert not dubbing.valid_signed(url,path)
+    assert dubbing.language("od-IN")=="or-IN" and not dubbing.valid_job("../other")
+    assert dubbing.wav_duration(b"invalid") is None and dubbing.wav_duration(fiction_wav())==3
+    assert dubbing.cues(b"WEBVTT\n\n00:00:02.000 --> 00:00:01.000\nBad\n",3) is None
+    with pytest.raises(ValueError):dubbing.wav_source(b"\0"*(16*48000))
+
+
+def test_content_studio_revocation_and_unknown_start_do_not_repeat(monkeypatch):
+    from backend import dubbing,memory
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    monkeypatch.setattr(memory,"_reserve",lambda actor:True)
+    owner,author,listener=[account() for _ in range(3)]
+    s=station(owner);join(owner,s,author);join(owner,s,listener)
+    d=send(author,f"/stations/{s}/drops",ai=True).json();endpoint=f"/drops/{d}/localize"
+    payload={"request_id":uuid4().hex,"target":"hi-IN","consent":True,"single_speaker":True}
+    calls=[];transport=fake_dubbing_transport(calls)
+    def revoke(method,url,*a,**kw):
+        result=transport(method,url,*a,**kw)
+        if url.endswith("/jobs"):assert author.post(f"/drops/{d}/withdraw-consent").is_success
+        return result
+    monkeypatch.setattr(dubbing,"_transport",revoke)
+    assert author.post(endpoint,json=payload).status_code==403
+    assert len(calls)==1 and author.post(endpoint,json=payload).status_code==409
+    calls=[];transport=fake_dubbing_transport(calls,start_unknown=True)
+    monkeypatch.setattr(dubbing,"_transport",transport)
+    pending=author.post(endpoint,json={**payload,"request_id":uuid4().hex}).json()
+    assert pending["status"]=="checking" and len(calls)==3
+    path="/localizations/"+pending["id"]
+    with api.transaction() as q:q("update localized_drops set poll_after=0 where id=:l",l=pending["id"])
+    ready=author.post(path+"/poll",json={}).json()
+    assert ready["status"]=="ready" and len(calls)==7 and [m for m,url in calls].count("POST")==2
+    author.post(path+"/share",json={"version":ready["version"],"shared":True,"reviewed":True})
+    with api.transaction() as q:
+        object_id=q("select audio from localized_drops where id=:l",l=pending["id"])[0]["audio"]
+    assert listener.get("/audio/"+pending["id"]).is_success
+    author_id=author.get("/state").json()["id"]
+    assert owner.delete(f"/stations/{s}/members/{author_id}").is_success
+    assert not (api.root/object_id).exists() and listener.get(path).status_code==403
+
+
+def test_content_studio_late_revoked_download_is_discarded(monkeypatch):
+    from backend import dubbing,memory
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    monkeypatch.setattr(memory,"_reserve",lambda actor:True)
+    author=account();s=station(author);d=send(author,f"/stations/{s}/drops").json()
+    calls=[];transport=fake_dubbing_transport(calls);monkeypatch.setattr(dubbing,"_transport",transport)
+    r=author.post(f"/drops/{d}/localize",json={"request_id":uuid4().hex,"target":"hi-IN","consent":True,"single_speaker":True})
+    assert r.is_success,r.text
+    pending=r.json();path="/localizations/"+pending["id"]
+    with api.transaction() as q:q("update localized_drops set poll_after=0 where id=:l",l=pending["id"])
+    def revoke(method,url,*a,**kw):
+        result=transport(method,url,*a,**kw)
+        if "/exports/" in url and "/vtt?" in url:assert author.request("DELETE",path,json={"version":pending["version"]}).is_success
+        return result
+    monkeypatch.setattr(dubbing,"_transport",revoke)
+    r=author.post(path+"/poll",json={})
+    assert r.status_code==403 and "Fictional localized words" not in r.text
+    assert author.get(path).status_code==403
+
+
+def test_content_studio_transport_no_auth_for_signed_media(monkeypatch):
+    from contextlib import contextmanager
+    from backend import dubbing
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    hits=[]
+    class Response:
+        status_code=200
+        def iter_bytes(self,chunk_size):yield b"fixture"
+    @contextmanager
+    def stream(method,url,**kw):
+        assert kw["timeout"]==15 and kw["follow_redirects"] is False and kw["trust_env"] is False
+        if method=="GET":assert kw["headers"]=={"api-subscription-key":"fixture-only-not-real"}
+        else:assert "api-subscription-key" not in kw["headers"] and kw["headers"]["Content-Type"]=="audio/wav"
+        hits.append(method);yield Response()
+    monkeypatch.setattr(dubbing.httpx,"stream",stream)
+    assert dubbing._transport("GET",dubbing.BASE+"/jobs/dub_ab123456/live-status")== (200,b"fixture")
+    assert dubbing.upload("dub_ab123456",dubbing.BASE+"/uploads/dub_ab123456?sig=fixture",fiction_wav())=="uploaded"
+    assert dubbing._transport("GET",dubbing.BASE+"/jobs/dub_ab123456/live-status",limit=1)==(0,b"")
+    assert hits==["GET","PUT","GET"]

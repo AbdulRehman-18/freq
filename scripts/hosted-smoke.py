@@ -67,16 +67,16 @@ try:
         exists=db.execute("select to_regnamespace('freq') is not null").fetchone()[0]
         require(exists == verify_empty,"Namespace does not match the selected migration/empty-existing mode")
         if verify_empty:
-            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status","story_memory","private_notes","family_letters"}
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status","story_memory","private_notes","family_letters","localized_drops"}
             metadata=db.execute("select c.relname,c.relrowsecurity from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='freq' and c.relkind in ('r','p')").fetchall()
             require({name for name,_ in metadata}==expected and all(rls for _,rls in metadata),"Unexpected existing schema/RLS")
-            require(db.execute("select version from freq.schema_migrations order by version").fetchall()==[(1,),(2,),(3,),(4,),(5,)],"Unexpected existing schema version")
+            require(db.execute("select version from freq.schema_migrations order by version").fetchall()==[(1,),(2,),(3,),(4,),(5,),(6,)],"Unexpected existing schema version")
             for table in sorted(expected-{"schema_migrations","service_status"}):
                 require(db.execute("select count(*) from freq."+table).fetchone()[0]==0,"Existing FREQ records; fixture refused")
         rls=db.execute("select relrowsecurity from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='storage' and c.relname='objects'").fetchone()
         broad=db.execute("select count(*) from pg_catalog.pg_policies where schemaname='storage' and tablename='objects' and ('public'=any(roles) or 'anon'=any(roles) or 'authenticated'=any(roles))").fetchone()[0]
         require(rls and rls[0] and broad==0,"Unexpected Storage RLS policy")
-    print("Exact TLS DB and "+("empty existing v5 namespace" if verify_empty else "fresh dedicated namespace")+" verified",flush=True)
+    print("Exact TLS DB and "+("empty existing v6 namespace" if verify_empty else "fresh dedicated namespace")+" verified",flush=True)
 except (SmokeStop,psycopg.Error) as exc:
     print("Stopped before hosted fixture:",str(exc) if isinstance(exc,SmokeStop) else type(exc).__name__)
     raise SystemExit(1)
