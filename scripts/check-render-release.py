@@ -53,7 +53,7 @@ for p in (root/"frontend/radio.css",root/"frontend/web.ts",root/"frontend/hardwa
 # The split runtime has an explicit, narrow Docker context. No development
 # source, credentials, local data or tests enter the container.
 required_runtime = {"backend/__init__.py", "backend/api.py", "backend/worker.py",
-                    "backend/server_security.py", "backend/language_support.py", "backend/memory.py", "backend/dictate.py", "backend/document_ai.py", "backend/dubbing.py", "backend/voice_coach.py",
+                    "backend/server_security.py", "backend/language_support.py", "backend/memory.py", "backend/dictate.py", "backend/document_ai.py", "backend/dubbing.py", "backend/voice_coach.py", "backend/editorial.py",
                     "shared/languages.json", "shared/timezones.json", "scripts/serve-render.py"}
 assert required_runtime <= candidates, "Incomplete backend/shared runtime"
 docker_allowlist = set((root / ".dockerignore").read_text().splitlines())

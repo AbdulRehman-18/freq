@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SECRET_FILE = Path("/etc/secrets/freq-runtime.env")
 SCHEDULER_FILE = Path("/etc/secrets/freq-scheduler.key")
 REQUIRED = frozenset(("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_KEY", "DATABASE_URL"))
-ALLOWED = REQUIRED | {"SARVAM_API_KEY","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES"}
+ALLOWED = REQUIRED | {"SARVAM_API_KEY","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES","FREQ_COWORK_ENABLED","SARVAM_COWORK_API_KEY","SARVAM_COWORK_AGENT_ID","FREQ_COWORK_CLI_PATH","FREQ_COWORK_CLI_SHA256","FREQ_COWORK_SETTINGS_SHA256"}
 
 
 def parse_secrets(source):
@@ -146,7 +146,8 @@ def supervise(config, command=None):
         for role in ("api", "worker"):
             if stopping:
                 break
-            children.append(subprocess.Popen(command(role), env=config, start_new_session=True, cwd=ROOT))
+            child_config=config if role=="api" else {k:v for k,v in config.items() if not k.startswith(("FREQ_COWORK_","SARVAM_COWORK_"))}
+            children.append(subprocess.Popen(command(role), env=child_config, start_new_session=True, cwd=ROOT))
         print("FREQ supervisor started one API and one worker", flush=True)
         while not stopping and all(p.poll() is None for p in children):
             time.sleep(0.25)

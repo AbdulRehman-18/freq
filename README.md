@@ -34,7 +34,7 @@ A real interactive radio built with Three.js: machined tuning knob, recessed mec
 
 ## Sarvam integration
 
-**10 implemented · 4 live-tested · 6 offline-tested · 1 candidate.** Voice Agents requires a separately configured committed agent; no live conversation or provisioning has been performed. The six newer integrations still need live verification. Cowork is a candidate, not claimed as completed.
+**10 product integrations · 4 live-tested · 6 offline-tested.** Cowork adds a manual review handoff and a conditional, offline-tested CLI adapter for an immutable fictional packet; its independent entitlement and live execution remain unverified. No new provisioning or paid requests were made.
 
 | Sarvam product | Status | Purpose |
 | --- | --- | --- |
@@ -48,9 +48,9 @@ A real interactive radio built with Three.js: machined tuning knob, recessed mec
 | [Document AI](https://docs.sarvam.ai/api-reference/doc-ai/job/parse) | **Implemented · offline-tested** | `sarvam-vision-v1` · `POST /doc-ai/v1/job/parse` and bounded status/results reads — one selected photo, editable private text, separately reviewed sharing. |
 | [Voice Agents](https://docs.sarvam.ai/voice-agents/deploy/sdks/web) | **Implemented · offline-tested · deployment-gated** | Official browser ConversationAgent SDK and signed WebSocket runtime via a private same-origin relay — consented live multilingual story coaching, bounded 60-second session, separate from recorded voice drops. |
 | [Content Studio](https://docs.sarvam.ai/api-reference/creative-agents-dubbing/create-dub) | **Implemented · offline-tested** | Dubbing jobs · `POST /dubbing/jobs` → upload → start → status and audio/VTT exports. Single own-speaker clip, one language and preset Ishita; cloning explicitly disabled. Private review before sharing. |
-| [Cowork](https://www.sarvam.ai/indus-cowork/plans) | Candidate | Review-first weekly show planning through an entitled Cowork agent, with explicitly shared context only; not the same product as Managed Agents. |
+| [Indus Cowork](https://docs.sarvam.ai/cowork/overview) | **Manual handoff + conditional CLI · offline-tested** | Station-owner editorial QA: explicitly authorized, de-identified source/caption packet → operator-run Cowork review → matching structured report. Optional separate [official CLI run](https://docs.sarvam.ai/managed-agents/cli/commands) is gated to an actual Cowork-created agent and a fixed fictional sample only. No live entitlement or execution claimed. |
 
-Implementation: [`backend/worker.py`](backend/worker.py) (`captions`, `host`, `produce`) · [language profiles](shared/languages.json) · [manifest-based host status](frontend/host-status.ts). [Memory provider adapter](backend/memory.py) implements separate embedding search and Prism decisions; this is not another claim for the existing 105B call. [Dictate adapter](backend/dictate.py) implements an independent multipart clip request; [Document AI adapter](backend/document_ai.py) handles asynchronous one-page OCR. [Content Studio adapter](backend/dubbing.py) uses documented one-job preset-voice localization with bounded polling and exact signed media paths. [Voice Agents relay](backend/voice_coach.py) and [pinned MIT SDK subset](frontend/vendor/sarvam-voice/README.md) implement the optional live coach with no browser provider key.
+Implementation: [`backend/worker.py`](backend/worker.py) (`captions`, `host`, `produce`) · [language profiles](shared/languages.json) · [manifest-based host status](frontend/host-status.ts). [Memory provider adapter](backend/memory.py) implements separate embedding search and Prism decisions; this is not another claim for the existing 105B call. [Dictate adapter](backend/dictate.py) implements an independent multipart clip request; [Document AI adapter](backend/document_ai.py) handles asynchronous one-page OCR. [Content Studio adapter](backend/dubbing.py) uses documented one-job preset-voice localization with bounded polling and exact signed media paths. [Voice Agents relay](backend/voice_coach.py) and [pinned MIT SDK subset](frontend/vendor/sarvam-voice/README.md) implement the optional live coach with no browser provider key. [Editorial review](backend/editorial.py) is a separate Cowork handoff and gated official CLI contract; no application content is automatically sent.
 
 ## Architecture
 
@@ -94,6 +94,7 @@ flowchart TD
 | Private notes | [Dictate adapter](backend/dictate.py), [private v4 migration](scripts/sql/private-notes-v4.sql) |
 | Family letters | [Document AI adapter](backend/document_ai.py), [private v5 migration](scripts/sql/family-letters-v5.sql) |
 | Localized recordings | [Content Studio adapter](backend/dubbing.py), [private v6 migration](scripts/sql/localized-drops-v6.sql) |
+| Editorial review | [Owner-only packet and report adapter](backend/editorial.py), [Cowork operator gate](docs/RENDER.md#phase-6g-optional-cowork-editorial-review) |
 | Story coach | [Voice Agents relay](backend/voice_coach.py), [client audio interface](frontend/voice-coach.ts), [official SDK notice](frontend/vendor/sarvam-voice/LICENSE.txt) |
 | Hybrid mobile clients | [iOS](ios/), [Android](android/), [native guide](docs/NATIVE-CLIENTS.md) |
 
@@ -175,6 +176,7 @@ See [native clients](docs/NATIVE-CLIENTS.md) for installation, microphone permis
 3. Deploy the reviewed `dist/` to one Docker web service; [the supervisor](scripts/serve-render.py) starts one API and one bounded episode worker. Configure runtime Secret Files, not client variables or committed keys.
 4. Optional: on schema v3, v4, v5 or v6, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). The app safely falls back to polling until installation is verified.
 5. Optional: configure the [reviewed dedicated Voice Agents deployment](docs/RENDER.md#phase-6f-optional-story-coach) separately (no new DB migration or public socket). Leave disabled if unavailable.
+6. Optional: use the [Cowork editorial review handoff](docs/RENDER.md#phase-6g-optional-cowork-editorial-review); the separate fictional CLI path is disabled unless independently reviewed and configured. No CLI is installed in the standard container.
 6. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
 
 See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the service only for eligible or recoverable jobs, not artificial keep-alive traffic. Free-tier sleeping, project pausing, cold starts and quotas mean exact broadcast time is not guaranteed.
@@ -186,8 +188,8 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | 61/61 tests passed, including disposable PostgreSQL v3–v6 migrations, Voice Agents one-use grants, member authorization, durable quota, strict signed transport and hard deadline, plus Content Studio, private letters/notes, Realtime and scheduler. |
-| **Client** | TypeScript and 8/8 unit/control checks passed. Final bundle: 33 ordinary Chromium scenarios and all seven guarded fake-provider journeys passed, including actual SDK audio worklet/loopback relay, synthetic PCM playback, permission denial, late permission cancellation, explicit reconnect and background cleanup. Prior native source checks are separate. |
+| **Backend** | 67/67 tests passed, including disposable PostgreSQL v3–v6 migrations, Cowork owner permission, bounded matching report, official CLI fixture contract, fixed-host preflight, one-use requests and quotas, plus Voice Agents, Content Studio, private letters/notes, Realtime and scheduler. |
+| **Client** | TypeScript and 8/8 unit/control checks passed. 34 ordinary Chromium scenarios and all eight guarded fake-provider journeys passed, including the Cowork packet/report workflow and separate immutable fictional CLI transport, SDK audio worklet/loopback relay, synthetic PCM playback, permission denial and teardown. Prior native source checks are separate. |
 | **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
 | **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
 
@@ -207,7 +209,7 @@ Browser tests require a fresh disposable local fixture on port 4187, with real h
 TEST_ORIGIN=http://127.0.0.1:4187 bun run test --workers=1
 ```
 
-The harness rejects port 8000 and hosted origins. Dedicated AI fixtures use [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py) and [mocked memory/Dictate/Document AI/Content Studio/Voice Agents API](tests/fixtures/fake-memory-api.py), never real credentials; ordinary browser runs skip the guarded provider cases. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
+The harness rejects port 8000 and hosted origins. Dedicated AI fixtures use [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py) and [mocked memory/Dictate/Document AI/Content Studio/Voice Agents/Cowork API](tests/fixtures/fake-memory-api.py), never real credentials; ordinary browser runs skip the guarded provider cases. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
 
 Optional real-provider smoke commands require explicit authorization and confirmed prepaid credit:
 
@@ -218,11 +220,11 @@ FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py -
 
 Use an approved private server key and synthetic audio only. These cap requests at five and forty respectively, and do not top up credit. [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing).
 
-The Phase 6F TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
+The Phase 6G TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
 
 </details>
 
-**Remaining gates:** actual hosted v6 and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
+**Remaining gates:** actual hosted v6, separate Cowork entitlement/live synthetic verification, and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
 
 ---
 

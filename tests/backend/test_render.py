@@ -151,3 +151,11 @@ def test_voice_coach_config_is_optional_runtime_secret_only():
     assert not (vars.keys() & launcher.settings({**RENDER,**vars},FAKE).keys())
     configured=launcher.settings(RENDER,FAKE+"\n"+"\n".join(k+"="+v for k,v in vars.items()))
     assert all(configured[k]==v for k,v in vars.items())
+
+
+def test_cowork_config_is_optional_runtime_secret_only():
+    vars={"FREQ_COWORK_ENABLED":"1","SARVAM_COWORK_API_KEY":"fixture-only-not-real","SARVAM_COWORK_AGENT_ID":"fixture-cowork",
+          "FREQ_COWORK_CLI_PATH":"/opt/fake-cli","FREQ_COWORK_CLI_SHA256":"ab"*32,"FREQ_COWORK_SETTINGS_SHA256":"cd"*32}
+    assert not (vars.keys() & launcher.settings({**RENDER,**vars},FAKE).keys())
+    configured=launcher.settings(RENDER,FAKE+"\n"+"\n".join(k+"="+v for k,v in vars.items()))
+    assert all(configured[k]==v for k,v in vars.items())

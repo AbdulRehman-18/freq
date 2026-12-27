@@ -160,4 +160,31 @@ if os.getenv("FREQ_MOCK_VOICE_COACH")=="1":
 else:
     async def reject_coach(*a,**kw):raise AssertionError("No live voice request in fixture")
     voice_coach.fetch_signed=reject_coach
+# Cowork's optional CLI is never contacted by this guarded fixture. Exercise
+# the real identity/policy gate and JSONL validation with synthetic transport.
+from backend import editorial
+if os.getenv("FREQ_MOCK_COWORK")=="1":
+    import hashlib
+    cow_path=data/"fake-cowork-cli"
+    cow_path.write_text("synthetic executable; not a real CLI")
+    cow_path.chmod(0o700)
+    policy={"version":1,"tool_choice":"none","builtin_tools":{k:False for k in editorial.TOOLS},
+            "tool_policy":{"default":"deny","rules":[]},"limits":{"max_turns":1,"max_tool_calls_per_turn":0,"max_tokens_per_turn":8000,"max_output_tokens":1600}}
+    config=editorial.Profile("fixture-only-not-real","fixture-cowork",cow_path,hashlib.sha256(cow_path.read_bytes()).hexdigest(),editorial.fingerprint(policy))
+    editorial.FIXTURE_MODE=True
+    editorial.profile=lambda:config
+    def fake_cowork_read(cfg,path):
+        assert cfg is config
+        if path=="/v2/agents/fixture-cowork":return {"id":"fixture-cowork","scope":"user","isOwnedByMe":True,"agentTypes":["cowork_agent"]}
+        assert path=="/v1/agents/fixture-cowork/settings"
+        return {"warnings":[],"settings":policy}
+    def fake_cowork_turn(cfg,prompt):
+        p=editorial.sample_packet();assert prompt==p["prompt"] and cfg is config
+        raw=json.dumps({"packet_id":p["packet_id"],"summary":"The proposed sale is unsupported.","issues":[{"category":"unsupported_claim","severity":"review","evidence":"We sold every plant.","note":"The source does not mention a sale."}]})
+        print("fake-cowork: verified immutable packet",flush=True)
+        return "\n".join(json.dumps(e) for e in ({"type":"text","delta":raw},{"type":"done","session_id":"fixture-session","finish_reason":"stop","final_output":raw}))
+    editorial._read=fake_cowork_read
+    editorial._cli=fake_cowork_turn
+else:
+    editorial.profile=lambda:None
 uvicorn.run(api.app,host="127.0.0.1",port=4187,access_log=False,proxy_headers=False)

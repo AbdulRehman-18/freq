@@ -151,3 +151,10 @@ Commit-ready local source and static v6 release. Validation: 55 backend tests, 8
 ## Phase 6F optional Story coach
 
 Commit-ready schema-v6 release. Validation: 61 backend, 8 unit checks, TypeScript, 33 ordinary and 7 guarded provider-browser scenarios. Final radio.1b22c1f89fda.js. Story coach is disabled without a separately approved dedicated Sarvam agent profile, server runtime settings and entitlement; no real conversation/charge or hosted deployment was performed. Actual Chromium SDK/PCM/playback/teardown verified using synthetic upstream. [Deployment gate](RENDER.md#phase-6f-optional-story-coach).
+
+
+## Phase 6G Cowork editorial review
+
+Local schema-v6 checkpoint, no new migration. The station owner can explicitly prepare a de-identified unpublished source/proposal packet and manually import a matching advisory report. Distinct optional official CLI contract accepts only an immutable fictional sample behind Cowork-created-agent identity, owner-reviewed deny-all settings, one-use and daily-limit gates. Standard container has no CLI and no live entitlement is assumed. No automated publication or family-data transfer.
+
+Verification: **67 backend**, **8 unit**, TypeScript, **34 ordinary + 8 guarded Chromium scenarios**, actual responsive review proof at 320/390/1440. Exact bundle `radio.b6f84d39b5cd.js`. No new real Cowork calls or hosted changes. See [operator gate](RENDER.md#phase-6g-optional-cowork-editorial-review). Owner commit and matching hosted deployment remain separate.

@@ -6,7 +6,7 @@ from uuid import uuid4
 # Never run integration tests against hosted services.
 temp = TemporaryDirectory()
 os.environ["DATA_DIR"] = temp.name
-for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY", "PUBLIC_ORIGIN", "SARVAM_API_KEY", "FREQ_SCHEDULER_SECRET","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES"]:
+for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY", "PUBLIC_ORIGIN", "SARVAM_API_KEY", "FREQ_SCHEDULER_SECRET","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES","FREQ_COWORK_ENABLED","SARVAM_COWORK_API_KEY","SARVAM_COWORK_AGENT_ID","FREQ_COWORK_CLI_PATH","FREQ_COWORK_CLI_SHA256","FREQ_COWORK_SETTINGS_SHA256"]:
     os.environ.pop(key, None)
 from fastapi.testclient import TestClient
 
@@ -1552,3 +1552,151 @@ def test_voice_coach_signing_contract_fixed_headers_bounded_and_no_redirect(monk
     monkeypatch.setattr(vc.httpx,"AsyncClient",Client)
     result=asyncio.run(vc.fetch_signed(vc.profile(),"random"))
     assert result and result.startswith("wss://apps.sarvam.ai/api/app-runtime/fixture?sig=synthetic&") and "user_identifier=freq-random" in result and calls==[1]
+
+
+def _cowork_example():
+    from backend import editorial
+    import json
+    p=editorial.sample_packet()
+    report={"packet_id":p["packet_id"],"summary":"The proposed sale is unsupported.","issues":[{"category":"unsupported_claim","severity":"review","evidence":"We sold every plant.","note":"No such sale appears in the approved source."}]}
+    return p,report,json.dumps(report)
+
+
+def test_cowork_manual_packet_owner_attestation_and_no_data_writes(monkeypatch):
+    from backend import editorial
+    p,report,raw=_cowork_example()
+    host,other,outside=account(),account(),account()
+    s=station(host);join(host,s,other);assert outside.get("/state").is_success;base=f"/stations/{s}/editorial"
+    draft={**editorial.SAMPLE,"consent":True,"redacted":True}
+    monkeypatch.setattr(editorial,"run_fixture",lambda *_: (_ for _ in ()).throw(AssertionError("unexpected outbound")))
+    def counts():
+        with api.transaction(write=False) as q:
+            return tuple(q("select count(*) as n from "+t)[0]["n"] for t in ("episodes","drops","upload_requests"))
+    before=counts()
+    for actor in (other,outside):
+        assert actor.get(base).status_code==403
+        assert actor.post(base+"/packet",json=draft).status_code==403
+        assert actor.post(base+"/review",json={"draft":draft,"report":raw}).status_code==403
+        assert actor.post(base+"/fixture",json={"request_id":uuid4().hex,"consent":True}).status_code==403
+    assert host.get(base).json()=={"sample":editorial.SAMPLE,"cowork_configured":False,"offline":False}
+    for change in ({"consent":False},{"consent":"true"},{"redacted":False},{"source":"x@example.com"},
+                   {"source":"https://example.com"},{"source":"1234567890"},{"source":"x"*1201},
+                   {"source_language":"invalid"},{"extra":True}):
+        assert host.post(base+"/packet",json={**draft,**change}).status_code==422
+    assert host.post(base+"/packet",json={"source":"private"}).status_code==422
+    result=host.post(base+"/packet",json=draft)
+    assert result.json()=={"packet_id":p["packet_id"],"prompt":p["prompt"]}
+    assert host.post(base+"/review",json={"draft":draft,"report":raw}).json()==report
+    assert host.post(base+"/review",json={"draft":{**draft,"proposal":"Changed."},"report":raw}).status_code==422
+    assert host.post(base+"/fixture",json={"request_id":uuid4().hex,"consent":False}).status_code==422
+    assert host.post(base+"/fixture",json={"request_id":uuid4().hex,"consent":True}).status_code==409
+    assert counts()==before
+
+
+def test_cowork_report_strict_evidence_and_event_limits():
+    from backend import editorial
+    import json
+    p,report,raw=_cowork_example()
+    for invalid in ({"packet_id":"wrong"},{"summary":"a"*501},{"issues":[{"category":"tool","severity":"review","evidence":"", "note":"No"}]},
+                    {"issues":[{**report["issues"][0],"evidence":"invented excerpt"}]},
+                    {"issues":[{**report["issues"][0],"note":"https://example.com"}]}, {"issues":report["issues"]*9},{"extra":True}):
+        try:editorial.review(p,json.dumps({**report,**invalid}))
+        except ValueError:pass
+        else:assert False,invalid
+    for invalid in ("{}", '{"summary":"a","summary":"b"}', raw+"\n{}","["*1500,"x"*12001):
+        try:editorial.review(p,invalid)
+        except ValueError:pass
+        else:assert False
+    text={"type":"text","delta":raw}
+    done={"type":"done","session_id":"fictional-session","finish_reason":"stop","final_output":raw}
+    def events(*rows):return "\n".join(json.dumps(x) for x in rows)
+    assert editorial.parse_cli(events(text,done),p)==report
+    for rows in ((text,), (text,{"type":"tool_call"},done),(text,{**done,"finish_reason":"approval_required"}),(text,{**done,"final_output":"other"}),(text,done,text),(text,{"type":"clarify"},done)):
+        try:editorial.parse_cli(events(*rows),p)
+        except ValueError:pass
+        else:assert False
+
+
+def test_cowork_official_cli_profile_and_preflight(tmp_path,monkeypatch):
+    from backend import editorial
+    import hashlib,json
+    p,report,raw=_cowork_example()
+    binary=tmp_path/"sarvam"
+    binary.write_text("#!/usr/bin/env python3\n"
+        "import sys,os,json\n"
+        "assert sys.argv[1:]==['agents','run','cowork-fixture','-','--json']\n"
+        "assert os.environ['SARVAM_API_KEY']=='fixture-only-not-real'\n"
+        "assert 'SUPABASE_SERVICE_KEY' not in os.environ\n"
+        "assert os.environ['SARVAM_NO_INPUT']=='1' and os.environ['SARVAM_MANAGED_AGENTS_BASE_URL']=='https://chat.sarvamclaw.sarvam.ai'\n"
+        "assert sys.stdin.read()=="+repr(p["prompt"])+"\n"
+        "print("+repr(json.dumps({"type":"text","delta":raw})) +")\n"
+        "print("+repr(json.dumps({"type":"done","session_id":"fixture-session","finish_reason":"stop","final_output":raw}))+")\n")
+    binary.chmod(0o700)
+    settings={"version":1,"tool_choice":"none","builtin_tools":{k:False for k in editorial.TOOLS},
+              "tool_policy":{"default":"deny","rules":[]},"limits":{"max_turns":1,"max_tool_calls_per_turn":0,"max_tokens_per_turn":8000,"max_output_tokens":1600}}
+    values=dict(zip(editorial.ENV,("1","fixture-only-not-real","cowork-fixture",str(binary),hashlib.sha256(binary.read_bytes()).hexdigest(),editorial.fingerprint(settings))))
+    cfg=editorial.profile(values);assert cfg and "fixture-only-not-real" not in repr(cfg)
+    agent={"id":"cowork-fixture","scope":"user","isOwnedByMe":True,"agentTypes":["cowork_agent"]}
+    calls=[]
+    def fake_read(cfg,path):
+        calls.append(path)
+        return agent if path.startswith("/v2/agents/") else {"warnings":[],"settings":settings}
+    monkeypatch.setattr(editorial,"_read",fake_read)
+    # Use the isolated official CLI argv/environment/stdin/event contract with
+    # a local dummy executable; never install or call the genuine remote CLI.
+    result=editorial.run_fixture(cfg);assert result["review"]==report
+    assert calls==["/v2/agents/cowork-fixture","/v1/agents/cowork-fixture/settings"]
+    monkeypatch.setattr(editorial,"_cli",lambda *_: (_ for _ in ()).throw(AssertionError("unsafe run")))
+    for types in (["managed_agent"],[],["cowork_agent","managed_agent"],None):
+        agent["agentTypes"]=types; assert editorial.run_fixture(cfg)["status"]=="unavailable"
+    agent["agentTypes"]=["cowork_agent"]
+    settings["builtin_tools"]["web_search"]=True
+    assert editorial.run_fixture(cfg)["status"]=="unavailable"
+    settings["builtin_tools"]["web_search"]=False
+    binary.chmod(0o777);assert editorial.profile(values) is None
+    binary.chmod(0o700);binary.write_text("changed")
+    assert editorial.run_fixture(cfg)["status"]=="unavailable"
+
+
+def test_cowork_fixture_only_one_use_daily_quota_and_owner_recheck(monkeypatch):
+    from backend import editorial
+    p,report,_=_cowork_example()
+    host=account();s=station(host);base=f"/stations/{s}/editorial"
+    monkeypatch.setattr(editorial,"profile",lambda:object())
+    calls=[]
+    def fixture(cfg):
+        calls.append(1)
+        return {"status":"review","review":report,"fixture":True,"offline":True}
+    monkeypatch.setattr(editorial,"run_fixture",fixture)
+    key=uuid4().hex
+    assert host.post(base+"/fixture",json={"request_id":key,"consent":True,"source":"not allowed"}).status_code==422
+    assert host.post(base+"/fixture",json={"request_id":key,"consent":True}).json()["review"]==report
+    assert host.post(base+"/fixture",json={"request_id":key,"consent":True}).status_code==409
+    assert host.post(base+"/fixture",json={"request_id":uuid4().hex,"consent":True}).is_success
+    assert host.post(base+"/fixture",json={"request_id":uuid4().hex,"consent":True}).status_code==429
+    assert calls==[1,1]
+    another=account();s2=station(another);base2=f"/stations/{s2}/editorial"
+    def leave(cfg):
+        with api.transaction() as q:q("delete from members where station=:s",s=s2)
+        return {"status":"review","review":report}
+    monkeypatch.setattr(editorial,"run_fixture",leave)
+    assert another.post(base2+"/fixture",json={"request_id":uuid4().hex,"consent":True}).status_code==403
+
+
+def test_cowork_preflight_transport_uses_fixed_host_headers_no_redirect(monkeypatch,tmp_path):
+    from backend import editorial
+    import json,httpx
+    from contextlib import contextmanager
+    cfg=editorial.Profile("fixture-only-not-real","fixture",tmp_path/"unused","a"*64,"b"*64)
+    calls=[]
+    @contextmanager
+    def stream(method,url,**kw):
+        calls.append(url)
+        assert method=="GET" and url==editorial.BASE+"/v2/agents/fixture"
+        assert kw["headers"]["Authorization"]=="Bearer fixture-only-not-real"
+        assert kw["headers"]["X-Panja-Origin"]=="managed_agents"
+        assert kw["follow_redirects"] is False and kw["trust_env"] is False
+        yield httpx.Response(200,json={"agentTypes":["cowork_agent"]})
+    monkeypatch.setattr(editorial.httpx,"stream",stream)
+    assert editorial._read(cfg,"/v2/agents/fixture")=={"agentTypes":["cowork_agent"]}
+    assert len(calls)==1

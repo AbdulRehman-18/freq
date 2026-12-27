@@ -137,7 +137,7 @@ async function api(
       method,cache:"no-store",
       headers:{"X-Freq":"1",Authorization:"Bearer "+token,...(body&&!multipart?{"Content-Type":"application/json"}:{})},
       body:multipart?body:JSON.stringify(body),
-      signal:AbortSignal.timeout(multipart||path.endsWith("/localize")||path.startsWith("localizations/")&&path.endsWith("/poll")?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")||path.endsWith("/poll")?60000:20000),
+      signal:AbortSignal.timeout(multipart||path.endsWith("/localize")||path.startsWith("localizations/")&&path.endsWith("/poll")?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")||path.endsWith("/editorial/fixture")||path.endsWith("/poll")?60000:20000),
     });
   } catch(error) {
     const timedOut=error instanceof DOMException&&(error.name==="TimeoutError"||error.name==="AbortError");
@@ -959,7 +959,7 @@ function panel(title: string, back=false) {
   const live=getComputedStyle(dialog);
   const from={transform:live.transform,opacity:live.opacity};
   cleanup();cleanup=()=>{};panelStateRefresh=undefined;resetPanelMotion();
-  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" || title === "Family letters" || title === "Letter editor" || title === "Localized recordings" ? "archive" :
+  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" || title === "Family letters" || title === "Letter editor" || title === "Localized recordings" || title === "Editorial review" ? "archive" :
     title === "Station settings" || title === "New station" ? "settings" : "radio";
   const variant = view === "radio" || title === "Letter editor" ? "sheet" : "page";
   if(previous&&previous!==title&&!back)panelTrail.push(previous);
@@ -1283,6 +1283,7 @@ function panel(title: string, back=false) {
     item("Memory Finder",()=>panel("Memory Finder"),Search);
     item("Family letters",()=>panel("Family letters"),BookOpen);
     item("Localized recordings",()=>panel("Localized recordings"),AudioLines);
+    if(owner)item("Editorial review",()=>panel("Editorial review"),BookOpen);
     if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
     if(!episodes().length){
       const empty=el("div","","archive-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(CassetteTape,27));
@@ -1509,6 +1510,110 @@ function panel(title: string, back=false) {
       if(entry&&!entry.mine&&Date.now()-lastRead>15000)void read();
     };
     update();void read();return;
+  }
+  if(title==="Editorial review"){
+    if(!owner){say("Only the station owner can prepare an editorial review.");return;}
+    const stationId=s.id,epoch=sessionEpoch;
+    let active=true,busy=false,revision=0,prepared="";
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&owner&&dialog.dataset.sheet===title&&!closing;
+    type Draft={source:string;proposal:string;source_language:string;target_language:string;consent:boolean;redacted:boolean};
+    type Report={summary:string;issues:{category:string;severity:string;evidence:string;note:string}[]};
+    type Options={sample:Omit<Draft,"consent"|"redacted">;cowork_configured:boolean;offline:boolean};
+    let cfg:Options|undefined;
+    say("Check an unpublished caption or transcript in Indus Cowork before sharing. A review is advisory, never approval to publish.");
+    const notice=el("p","Nothing is read from your station, recordings or private replies. Paste only words each author explicitly approved for this review, with names, contact details and locations removed. Cowork is a separate service: retention may be indefinite and entitlement or charges may apply. FREQ never sends your pasted draft automatically.","privacy-note");
+    const source=el("textarea"),proposal=el("textarea");
+    source.rows=3;source.maxLength=1200;source.placeholder="Paste the approved source words";proposal.rows=3;proposal.maxLength=1200;proposal.placeholder="Paste the proposed caption";
+    const from=el("select"),to=el("select");for(const [code,label] of Object.entries(languages)){from.add(new Option(label,code));to.add(new Option(label,code));}from.value=isLanguage(s.lang)?s.lang:"en-IN";to.value="en-IN";
+    const consent=input("","checkbox"),redacted=input("","checkbox");
+    const consentLabel=field("Every author explicitly approved these exact words for this external review.",consent);consentLabel.className="opt";
+    const redactLabel=field("I removed names, locations, contact details and other identifying information.",redacted);redactLabel.className="opt";
+    const status=el("p","Paste a redacted draft, or use the fictional example.","memory-status");status.setAttribute("role","status");
+    const handoff=el("div","","letter-form");handoff.hidden=true;
+    const prompt=el("textarea");prompt.readOnly=true;prompt.rows=7;
+    const report=el("textarea");report.rows=5;report.maxLength=12000;report.placeholder="Paste the exact plain JSON returned by Cowork";
+    const output=el("div","","memory-results");output.setAttribute("aria-live","polite");
+    const draft=():Draft=>({source:source.value,proposal:proposal.value,source_language:from.value,target_language:to.value,consent:consent.checked,redacted:redacted.checked});
+    const update=()=>{
+      prepare.disabled=busy||!source.value.trim()||!proposal.value.trim()||!consent.checked||!redacted.checked;
+      sampleButton.disabled=busy||!cfg;
+      importReport.disabled=busy||!prepared||!report.value.trim();
+      report.disabled=busy;copy.disabled=busy||!prepared;
+      fixtureRun.disabled=busy||!cfg?.cowork_configured||!fixtureConsent.checked;
+      for(const c of [source,proposal,from,to,consent,redacted,fixtureConsent])c.disabled=busy;
+    };
+    const reset=()=>{++revision;prepared="";prompt.value=report.value="";handoff.hidden=true;output.replaceChildren();status.textContent="Prepare a new packet after reviewing permissions.";update();};
+    const render=(r:Report,sourceLabel="Imported advisory review")=>{
+      output.replaceChildren();
+      output.append(el("strong","Advisory review"),el("p",sourceLabel,"privacy-note"),el("p",r.summary,"memory-excerpt"));
+      for(const issue of r.issues){
+        const card=el("div","","memory-result letter-card");
+        card.append(el("strong",issue.category.replaceAll("_"," ")+" · "+issue.severity));
+        if(issue.evidence)card.append(el("p",issue.evidence,"memory-excerpt"));
+        card.append(el("p",issue.note));output.append(card);
+      }
+      if(!r.issues.length)output.append(el("p","No obvious flags reported. This is not proof of accuracy or consent.","privacy-note"));
+      output.append(el("p","Nothing was edited, saved or published. Verify every flag yourself.","privacy-note"));
+      output.scrollIntoView({block:"start",behavior:reducedMotion()?"auto":"smooth"});
+    };
+    const sampleButton=action("Use fictional example",()=>{
+      if(!cfg||!current())return;
+      source.value=cfg.sample.source;proposal.value=cfg.sample.proposal;from.value=cfg.sample.source_language;to.value=cfg.sample.target_language;consent.checked=redacted.checked=false;reset();
+    },BookOpen,"secondary");
+    const prepare=action("Prepare review packet",async()=>{
+      const rev=revision;busy=true;update();status.textContent="Preparing locally on FREQ…";
+      try{
+        const p=await api("stations/"+stationId+"/editorial/packet",draft());
+        if(!current()||rev!==revision)return;
+        prepared=p.packet_id;prompt.value=p.prompt;handoff.hidden=false;report.value="";output.replaceChildren();
+        status.textContent="Packet ready. Copy it yourself into Cowork; nothing has been sent.";
+      }catch(e){if(current())status.textContent=e instanceof Error?e.message:"Packet unavailable.";}
+      finally{busy=false;if(current())update();}
+    },Check,"primary");
+    const copy=action("Copy review packet",async()=>{
+      if(!prepared)return;
+      try{await navigator.clipboard.writeText(prompt.value);message("Review packet copied","success");}
+      catch{details.open=true;prompt.focus();prompt.select();message("Select and copy the review packet.");}
+    },Copy,"secondary");
+    const link=el("a","Open Indus Cowork ↗","item");link.href="https://indus.sarvam.ai/indus";link.target="_blank";link.rel="noopener noreferrer";
+    const importReport=action("Validate pasted review",async()=>{
+      const rev=revision;busy=true;update();status.textContent="Checking the packet and report…";output.replaceChildren();
+      try{
+        const r=await api("stations/"+stationId+"/editorial/review",{draft:draft(),report:report.value}) as Report;
+        if(current()&&rev===revision){render(r);status.textContent="Review matches this packet. Read all suggestions before sharing.";}
+      }catch(e){if(current())status.textContent=e instanceof Error?e.message:"Report unavailable.";}
+      finally{busy=false;if(current())update();}
+    },Check,"primary");
+    const details=el("details");details.append(el("summary","Inspect review packet"),field("Review packet",prompt));
+    handoff.append(details,copy,link,el("p","Use your own reviewed Cowork workspace. Copy its JSON response back here. Pasted reports are unverified external suggestions, not a verified API call.","privacy-note"),field("Cowork JSON report",report),importReport);
+    const fixtureConsent=input("","checkbox"),fixtureLabel=field("I authorize this separate fictional Cowork turn, subject to the configured workspace’s charges and retention.",fixtureConsent);fixtureLabel.className="opt";
+    const fixtureStatus=el("p","Checking optional Cowork connection…","memory-status");fixtureStatus.setAttribute("role","status");
+    const fixtureRun=action("Run fictional Cowork review",async()=>{
+      if(!fixtureConsent.checked||!cfg?.cowork_configured||!current())return;
+      busy=true;fixtureConsent.checked=false;update();output.replaceChildren();fixtureStatus.textContent="Checking the dedicated Cowork agent, then requesting one fictional turn…";
+      try{
+        const r=await api("stations/"+stationId+"/editorial/fixture",{request_id:crypto.randomUUID(),consent:true});
+        if(!current())return;
+        if(r.status==="review"){render(r.review,r.offline?"Offline synthetic Cowork transport fixture":"Fictional Cowork turn · advisory only");fixtureStatus.textContent=r.offline?"Offline synthetic Cowork transport fixture: report verified.":"Fictional Cowork turn returned a matching advisory report.";}
+        else fixtureStatus.textContent=r.detail;
+      }catch(e){if(current())fixtureStatus.textContent=(e instanceof Error?e.message:"Request unavailable.")+" Do not repeat a turn with an uncertain outcome.";}
+      finally{busy=false;if(current())update();}
+    },BookOpen,"secondary");
+    const fixtureArea=el("div","","letter-form");fixtureArea.append(el("strong","Optional fictional integration test"),el("p","Only the built-in fictional garden text can enter this separate, operator-configured CLI route. Your pasted words are never sent by FREQ.","privacy-note"),fixtureStatus,fixtureLabel,fixtureRun);
+    for(const c of [source,proposal,from,to])c.addEventListener("input",()=>{consent.checked=redacted.checked=false;reset();});
+    for(const c of [consent,redacted])c.addEventListener("change",reset);
+    report.addEventListener("input",()=>{output.replaceChildren();update();});fixtureConsent.addEventListener("change",update);
+    const form=el("div","","letter-form");form.append(sampleButton,field("Approved source text",source),field("Source language",from),field("Proposed caption",proposal),field("Caption language",to),consentLabel,redactLabel,prepare);
+    append(notice,form,status,output,handoff,fixtureArea);update();
+    cleanup=()=>{active=false;++revision;source.value=proposal.value=prompt.value=report.value="";output.replaceChildren();};
+    panelStateRefresh=()=>{if(!owner){close(true);message("Owner access no longer available.");}};
+    void (async()=>{try{
+      const options=await api("stations/"+stationId+"/editorial") as Options;
+      if(!current())return;cfg=options;
+      fixtureStatus.textContent=cfg.offline?"Offline synthetic test fixture only.":cfg.cowork_configured?"Configured external Cowork · fictional sample only. Live entitlement and policy remain operator-gated.":"Not configured here. Manual packet and report validation remain available.";
+      fixtureLabel.hidden=fixtureRun.hidden=!cfg.cowork_configured;update();
+    }catch(e){if(current()){fixtureStatus.textContent="Cowork connection unavailable. You can still prepare a manual packet.";fixtureLabel.hidden=fixtureRun.hidden=true;}}})();
+    return;
   }
   if(title==="Family letters"){
     const stationId=s.id,epoch=sessionEpoch;

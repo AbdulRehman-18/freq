@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import memory, dictate, document_ai, dubbing, voice_coach
+from . import memory, dictate, document_ai, dubbing, voice_coach, editorial
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid, realtime_ready,
@@ -1750,6 +1750,78 @@ def media(key: str, u=User):
     with transaction(write=False) as q:
         check(authorized(q) == k)
     return Response(data, media_type="audio/mpeg")
+
+
+# Cowork editorial review is an explicit owner handoff; never read recordings.
+class EditorialDraft(BaseModel):
+    model_config = {"extra":"forbid"}
+    source: str = Field(max_length=1200)
+    proposal: str = Field(max_length=1200)
+    source_language: str = Field(max_length=16)
+    target_language: str = Field(max_length=16)
+    consent: StrictBool
+    redacted: StrictBool
+
+
+class EditorialImport(BaseModel):
+    model_config = {"extra":"forbid"}
+    draft: EditorialDraft
+    report: str = Field(max_length=12000)
+
+
+class EditorialFixture(BaseModel):
+    model_config = {"extra":"forbid"}
+    request_id: UUID
+    consent: StrictBool
+
+
+def checked_packet(draft):
+    try:return editorial.packet(**draft.model_dump())
+    except ValueError as e:raise HTTPException(422,str(e)) from None
+
+
+@app.get("/stations/{s}/editorial")
+def editorial_options(s:str,u=User):
+    with transaction(write=False) as q:member(q,s,u,True)
+    return {"sample":editorial.SAMPLE,"cowork_configured":bool(editorial.profile()),"offline":editorial.FIXTURE_MODE}
+
+
+@app.post("/stations/{s}/editorial/packet")
+def editorial_packet(s:str,data:EditorialDraft,u=User):
+    with transaction(write=False) as q:member(q,s,u,True)
+    p=checked_packet(data)
+    return {"packet_id":p["packet_id"],"prompt":p["prompt"]}
+
+
+@app.post("/stations/{s}/editorial/review")
+def editorial_import(s:str,data:EditorialImport,u=User):
+    with transaction(write=False) as q:member(q,s,u,True)
+    p=checked_packet(data.draft)
+    try:return editorial.review(p,data.report)
+    except ValueError as e:raise HTTPException(422,str(e)) from None
+
+
+@app.post("/stations/{s}/editorial/fixture")
+def editorial_fixture(s:str,data:EditorialFixture,u=User):
+    check(data.consent is True,"Explicit permission for a separate fictional Cowork turn is required",422)
+    with transaction(write=False) as q:member(q,s,u,True)
+    cfg=editorial.profile()
+    check(cfg,"Cowork CLI is not configured. The manual handoff is available.",409)
+    check(editorial.slot.acquire(blocking=False),"Cowork is busy. Try later.",429)
+    try:
+        k=digest("cowork:"+u+str(data.request_id))
+        kind="cowork_"+datetime.now(timezone.utc).date().isoformat()
+        with transaction() as q:
+            if hosted:q("select pg_advisory_xact_lock(8142302)")
+            lock_station(q,s);member(q,s,u,True)
+            check(not q("select id from upload_requests where id=:k",k=k),"This request was already used. Do not repeat an uncertain turn.",409)
+            counts=q("select count(*) as total,sum(case when actor=:u then 1 else 0 end) as own from upload_requests where kind=:kind",u=u,kind=kind)[0]
+            check(counts["total"]<editorial.GLOBAL_DAILY and (counts["own"] or 0)<editorial.ACTOR_DAILY,"Daily Cowork request limit reached",429)
+            q("insert into upload_requests values (:k,:u,:kind,:s)",k=k,u=u,kind=kind,s=s)
+        result=editorial.run_fixture(cfg)
+        with transaction(write=False) as q:member(q,s,u,True)
+        return result
+    finally:editorial.slot.release()
 
 
 # Voice Agents is an opt-in live coaching session, not a recorded drop.
