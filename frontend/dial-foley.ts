@@ -1,18 +1,18 @@
 /** Original dry, unpitched mechanical detent: one contact transient, no
  * secondary thumps, reverb, oscillators, loops, music or external samples. */
-export const DETENT_SECONDS=.020;
+export const DETENT_SECONDS=.010;
 export const DETENT_MIN_INTERVAL_MS=65;
 export function detentSamples(sampleRate:number,seed:number){
   const size=Math.ceil(sampleRate*DETENT_SECONDS),out=new Float32Array(size);
   let rng=seed|0,fast=0,slow=0,peak=0;
   const coefficient=(hz:number)=>1-Math.exp(-2*Math.PI*hz/sampleRate);
-  const a=coefficient(5700),b=coefficient(1450);
+  const a=coefficient(8400),b=coefficient(2800);
   for(let i=0;i<size;i++){
     rng^=rng<<13;rng^=rng>>>17;rng^=rng<<5;
     const noise=(rng>>>0)/2147483648-1,t=i/sampleRate;
     fast+=a*(noise-fast);slow+=b*(noise-slow);
-    const end=Math.max(0,Math.min(1,(DETENT_SECONDS-t)/.003));
-    const envelope=(1-Math.exp(-t*3800))*Math.exp(-t*285)*end;
+    const end=Math.max(0,Math.min(1,(DETENT_SECONDS-t)/.0015));
+    const envelope=(1-Math.exp(-t*12000))*Math.exp(-t*650)*end;
     const x=(fast-slow)*envelope;out[i]=x;peak=Math.max(peak,Math.abs(x));
   }
   const scale=peak>0?.70/peak:1;for(let i=0;i<size;i++)out[i]*=scale;
@@ -69,8 +69,9 @@ export class DialFoley {
     try{
       const source=ctx.createBufferSource(),gain=ctx.createGain();
       source.buffer=this.buffers[this.next++%this.buffers.length];source.loop=false;
-      // Default 75% volume gives about -21.5 dBFS peak before device level.
-      gain.gain.value=.16*Math.min(1,vol);
+      // Default 75% volume gives about -25.6 dBFS peak. A dry contact
+      // tick only; no low thump, tail, multiple impacts or room sound.
+      gain.gain.value=.10*Math.min(1,vol);
       source.connect(gain);gain.connect(ctx.destination);
       const voice={source,gain};this.voice=voice;
       source.onended=()=>{source.disconnect();gain.disconnect();if(this.voice===voice)this.voice=undefined;};

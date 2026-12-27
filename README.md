@@ -189,7 +189,7 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
 | **Backend** | 67/67 tests passed, including disposable PostgreSQL v3–v6 migrations, Cowork owner permission, bounded matching report, official CLI fixture contract, fixed-host preflight, one-use requests and quotas, plus Voice Agents, Content Studio, private letters/notes, Realtime and scheduler. |
-| **Client** | TypeScript and 8/8 unit/control checks passed. 34 ordinary Chromium scenarios and all eight guarded fake-provider journeys passed, including the Cowork packet/report workflow and separate immutable fictional CLI transport, SDK audio worklet/loopback relay, synthetic PCM playback, permission denial and teardown. Prior native source checks are separate. |
+| **Client** | TypeScript and 8/8 unit/control checks passed. 37 ordinary Chromium scenarios and all eight guarded fake-provider journeys passed, including stable radio playback and recorder, explicit delayed-play cancellation, late microphone cancellation, retry-safe sharing, Cowork packet/report and immutable fictional CLI transport, SDK audio worklet/loopback relay, synthetic PCM playback and teardown. Prior native source checks are separate. |
 | **Synthetic end-to-end** | Two distinct local accounts: create → invite/manual join → simulated microphone → confirmed upload → assembled host and original MP3 → playback → private reply → reload. Provider transport mocked in this test. |
 | **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
 
@@ -220,7 +220,7 @@ FREQ_ALLOW_LIVE_SYNTHETIC=1 .venv/bin/python scripts/sarvam-languages-smoke.py -
 
 Use an approved private server key and synthetic audio only. These cap requests at five and forty respectively, and do not top up credit. [Sarvam pricing](https://docs.sarvam.ai/api/getting-started/pricing).
 
-The Phase 6G TypeScript bundle was emitted through Bun and the existing verified Exact HTML's script reference was updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
+The Phase 6H TypeScript bundle was emitted through Bun and the verified existing Exact HTML's script and critical CSS references were updated because the pinned CLI was unavailable. A fresh full Exact check is pending, not claimed. See [system design](docs/system-design.md) for the precise evidence and checkpoint history.
 
 </details>
 

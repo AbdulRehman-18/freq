@@ -150,7 +150,7 @@ test("two new isolated listeners create, invite, record, broadcast and reply wit
     await ui(page,"broadcast").click();
     await expect(page.locator(".host-status")).toHaveText("Host included",{timeout:25000});
     await expect(ui(page,"speaker")).toHaveText("FREQ.");
-    await expect(ui(page,"seek")).toBeEnabled();
+    await expect(ui(page,"seek")).toBeEnabled();await expect(ui(page,"details")).toContainText("Host");
     if(process.env.FREQ_PHASE4_PROOF)await page.screenshot({path:process.env.FREQ_PHASE4_PROOF+"/mocked-host-390.png"});
     const aired=(await state(page)).stations.find((s:any)=>s.id===sid).episodes;
     expect(aired).toHaveLength(1);
@@ -160,6 +160,7 @@ test("two new isolated listeners create, invite, record, broadcast and reply wit
     expect(aired[0].parts[1].start).toBeCloseTo(aired[0].parts[0].end,6);
     expect(aired[0].parts[1].captions["en-IN"]).toBe("Fictional fixture transcript");
     await ui(page,"play").click();await expect(ui(page,"play")).toHaveText("PAUSE");
+    await expect(ui(page,"details")).toContainText("Now playing · Host");
     await ui(page,"play").click();await ui(page,"next").click();
     await expect(ui(page,"reply")).toBeEnabled();
     await captured(page,true);

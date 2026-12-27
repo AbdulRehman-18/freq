@@ -549,7 +549,7 @@ article .toast:not(:empty){position:static;transform:none;max-width:100%;width:1
  .root .nav button{min-height:51px;padding:4px 0;gap:5px;font-size:11px}
  .root .nav button svg{width:22px;height:22px}
  .root .main{width:calc(100% - 28px);max-width:520px;grid-template-columns:minmax(0,1fr);grid-template-areas:"case" "schedule-card" "cassette" "player" "broadcast-controls" "transcript" "account";margin:2px auto 0;gap:10px;align-items:start}
- .root[data-mode="broadcast"] .main{grid-template-areas:"case" "cassette" "player" "transcript" "schedule-card" "broadcast-controls" "account"}
+ .root[data-mode="broadcast"] .main{grid-template-areas:"case" "schedule-card" "cassette" "player" "broadcast-controls" "transcript" "account"}
  .root .case{padding:0;gap:0;border-radius:0;aspect-ratio:953/450}
  .root .schedule-card{padding:7px 12px;gap:9px;grid-template-columns:minmax(0,1fr) minmax(0,1.27fr);min-height:74px;border-radius:15px}
  .root .schedule-title{font:italic 900 clamp(13px,4vw,18px)/1.05 Inter,sans-serif;padding-left:8px;min-height:23px;letter-spacing:-.8px}
@@ -956,7 +956,7 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 .root button[aria-busy="true"]{cursor:progress;opacity:.72;outline:1px solid #ff870a90;outline-offset:-2px}
 .root .nav button:not(:disabled)[data-press-feedback="down"]{scale:.91;filter:brightness(1.25)}
 .root .nav button[aria-current="page"] svg{animation-duration:220ms}
-.root .host-status{display:block;white-space:nowrap;text-align:center;font:500 9px/1.25 Inter,sans-serif;color:#a6a39e}
+.root .host-status{display:block;white-space:nowrap;text-align:center;font:600 11px/1.25 Inter,sans-serif;color:#c5beb3}
 .root .host-status[data-host-included="true"]{color:#e5c39a}
 .root .host-explanation{border-left:2px solid #ae7137;padding-left:10px!important;color:var(--muted);font-size:12px}
 .toast[data-feedback-kind="success"]{border-color:#91704e}
@@ -1064,3 +1064,25 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 
 .root .coach-setup{display:grid;gap:13px}
 .root .coach-setup[hidden]{display:none}
+
+
+/* Phase 6H: the approved physical artwork and rest-state layout stay intact.
+   Small keys/links gain a transparent native-size touch area. */
+.root .case .keys button::after{content:"";position:absolute;width:100%;height:max(100%,44px);left:0;top:50%;transform:translateY(-50%);pointer-events:auto}
+.root .cassette-meta .archive-link{position:relative}
+.root .cassette-meta .archive-link::after{content:"";position:absolute;width:100%;height:max(100%,44px);left:0;top:50%;transform:translateY(-50%);pointer-events:auto}
+.root .cc,.root .account .profile{width:44px;min-width:44px;min-height:44px}
+.root .invite{min-height:44px}
+.root .details{line-height:1.32;overflow-wrap:anywhere}
+.root .player[data-playback-state="playing"] .details{color:#ffb373}
+.root .record-tail{min-height:46px;display:flex;align-items:center;justify-content:center;min-width:0}
+.root .record-tail>button{width:100%;min-height:46px}
+.root .record-tail>p{margin:0;text-align:center}
+.root .record-status{min-height:1.35em}
+.root .record-upload-feedback{margin:0;padding:11px 12px;border:1px solid #59442f;border-radius:10px;background:#211b14;color:#ffcfaa;font:500 12px/1.45 Inter,sans-serif}
+.root .record-upload-feedback[data-error=true]{border-color:#704338;color:#ffc3b0}
+.root .record-upload-feedback[hidden]{display:none!important}
+.root .archive-secondary{padding-top:9px;border-top:1px solid #2e2821;margin-top:5px}
+.root .archive-secondary h3{font:650 13px/1.4 Inter,sans-serif;color:#bfb5a8;margin:0 0 12px}
+.root .archive-secondary-actions{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:721px){.root .archive-secondary-actions{grid-template-columns:repeat(2,minmax(0,1fr))}}

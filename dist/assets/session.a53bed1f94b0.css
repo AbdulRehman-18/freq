@@ -143,8 +143,9 @@ html,body{min-height:100%;margin:0;background:#000;color:#f5f0e8;color-scheme:da
 }
 
 .root [data-ui="session-shell"] .session-eyebrow{color:#ff9b3c}
-[data-session="create"] .session-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 12px}
-[data-session="create"] .session-form>label:nth-child(1),[data-session="create"] .session-form>label:nth-child(2),[data-session="create"] .session-form>label:nth-child(5),[data-session="create"] .session-form>.session-feedback,[data-session="create"] .session-form>.session-fields{grid-column:1/-1}
+[data-session="create"] .session-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:11px 12px}
+[data-session="create"] .session-form>label:nth-child(1),[data-session="create"] .session-form>label:nth-child(2),[data-session="create"] .session-form>label:nth-child(5),[data-session="create"] .session-form>label:nth-child(7),[data-session="create"] .session-form>.language-help,[data-session="create"] .session-form>.session-feedback,[data-session="create"] .session-form>.session-fields{grid-column:1/-1}
+[data-session="create"] .session-form>.language-help{margin:-4px 0 0;padding:0;line-height:1.3;font-size:12px}
 [data-session="create"] .session-form input[type="number"]{font:700 23px/1.1 Mono,monospace;color:#ffaa57;padding:10px 13px;background:#1c1812;border-color:#463522}
 [data-session="create"] .session-form input[type="time"]{min-width:0;padding-left:10px;padding-right:10px}
 @media(max-width:350px){

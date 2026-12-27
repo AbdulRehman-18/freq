@@ -326,6 +326,7 @@ let data: State = {id:"",name:"",stations:[],replies:[]},
   pendingSeek: number | undefined,
   owner = false;
 let mediaLoadGeneration=0;
+let playRequested:{generation:number;interruption:number;episode:string}|undefined;
 let mediaStatus:"idle"|"loading"|"ready"|"failed"="idle";
 let clockAnchor:{at:number;monotonic:number}|undefined;
 function recordServerClock(result:State){
@@ -429,6 +430,7 @@ function attachSheetGrip(handle:HTMLElement){
   handle.onpointerup=e=>end(e);handle.onpointercancel=e=>end(e,true);handle.onlostpointercapture=e=>end(e,true);
 }
 function select(id: string, e = "", t = 0) {
+  cancelPendingPlayback();
   persistResume(true);
   localStorage.station = sid = id;
   eid = e;
@@ -623,21 +625,21 @@ function setup() {
       if (!ep) return button("record").click();
       // iOS may wait for a user gesture before loading even metadata. If
       // the protected Blob is already attached, play from this exact gesture.
+      if(playRequested){cancelPendingPlayback();message("Pending playback canceled.");return;}
       if(mediaStatus==="failed"){
         key="";render(pendingSeek);message("Retrying cassette…");return;
       }
-      if (!audio.getAttribute("src")) return message("Audio is loading");
-      if (!audio.paused) return audio.pause();
-      const starting=audio.currentTime===0||audio.ended;
-      const playingEpisode=ep.id, interruption=mediaInterruptionEpoch, generation=mediaLoadGeneration;
-      try{await audio.play();}catch{
-        if(generation===mediaLoadGeneration)message("Playback could not start. Tap Play to try again.","error");
+      if(!audio.getAttribute("src")){
+        // Only an explicit Play tap may queue this single load completion.
+        // A retry of failed media, reload or background never auto-plays.
+        if(mediaStatus==="loading"){
+          playRequested={generation:mediaLoadGeneration,interruption:mediaInterruptionEpoch,episode:ep.id};
+          update();message("Loading cassette… Tap Play again to cancel.");
+        }
         return;
       }
-      if(generation!==mediaLoadGeneration||ep?.id!==playingEpisode)return;
-      if(document.hidden||interruption!==mediaInterruptionEpoch){audio.pause();return;}
-      if(starting)api("episodes/" + playingEpisode + "/listen", {}).catch(() => {});
-      root.dataset.mode = "broadcast";
+      if (!audio.paused) return audio.pause();
+      await startPlayback();
     });
   button("previous").onclick = () => skip(-1);
   button("next").onclick = () => skip(1);
@@ -699,6 +701,24 @@ function setup() {
       );
     });
 }
+function cancelPendingPlayback(){
+  if(!playRequested)return;
+  playRequested=undefined;update();
+}
+async function startPlayback(){
+  if(!ep||document.hidden||hostBackground)return;
+  const starting=audio.currentTime===0||audio.ended;
+  const playingEpisode=ep.id,interruption=mediaInterruptionEpoch,generation=mediaLoadGeneration;
+  try{await audio.play();}catch{
+    if(generation===mediaLoadGeneration&&interruption===mediaInterruptionEpoch&&!document.hidden)
+      message("Cassette is ready. Tap Play to start.","error");
+    return;
+  }
+  if(generation!==mediaLoadGeneration||ep?.id!==playingEpisode)return;
+  if(document.hidden||hostBackground||interruption!==mediaInterruptionEpoch){audio.pause();return;}
+  if(starting)api("episodes/"+playingEpisode+"/listen",{}).catch(()=>{});
+  root.dataset.mode="broadcast";
+}
 function transport() {
   const paused = audio.paused;
   root.classList.toggle("playing", !paused);
@@ -710,11 +730,13 @@ function transport() {
   );
   button("play").ariaLabel = paused ? "Play" : "Pause";
   button("play").setAttribute("aria-pressed",String(!paused));
+  update();
 }
 function skip(delta: number) {
   if (!ep || !loaded) return;
   const index = Math.max(0, ep.parts.indexOf(current()!));
   const target = Math.max(0, Math.min(ep.parts.length - 1, index + delta));
+  if(delta>0&&target===index){message("You’re at the last voice in this cassette.");return;}
   audio.currentTime = ep.parts[target]?.start || 0;
   update();
 }
@@ -730,14 +752,21 @@ function update() {
     art.replaceChildren(avatar || icon(AudioLines, 20));
     art.setAttribute("aria-hidden", "true");
   }
-  ui("details").textContent =
-    ep && p
+  const playbackState=!ep?"empty":mediaStatus==="failed"?"failed":mediaStatus==="loading"?"loading":!audio.paused?"playing":t>0?"paused":"ready";
+  ui("player").dataset.playbackState=playbackState;
+  const hostPart=!!p&&p.author===""&&p.name==="FREQ."&&Number.isFinite(p.start)&&Number.isFinite(p.end)&&p.end>p.start;
+  const stateWord=playbackState==="playing"?"Now playing":playbackState==="paused"?"Paused":"Ready to play";
+  const detail=ep&&p
       ? mediaStatus==="failed" ? "Audio unavailable · tap Play"
-      : mediaStatus==="loading" ? "Loading cassette…"
-      : date(ep.day) + " · " + (ep.parts.indexOf(p)+1) + " of " + ep.parts.length
-      : s?.pending
-        ? s.pending + " queued"
-        : "Share your first update";
+      : mediaStatus==="loading" ? playRequested?"Loading · tap Play to cancel":"Loading cassette…"
+      : stateWord + (hostPart?" · Host":"") + " · " + (ep.parts.indexOf(p)+1) + " of " + ep.parts.length
+      : s?.pending ? s.pending + " queued" : "Share your first update";
+  const detailNode=ui("details");
+  if(detailNode.textContent!==detail)detailNode.textContent=detail;
+  detailNode.setAttribute("aria-live","polite");
+  button("play").ariaLabel=playRequested?"Cancel pending playback":audio.paused?"Play":"Pause";
+  button("previous").disabled=button("next").disabled=!ep||!loaded;
+  if(ep&&p&&ep.parts.indexOf(p)===ep.parts.length-1)button("next").disabled=true;
   ui("elapsed").textContent = clock(t);
   ui("duration").textContent = clock(duration());
   seek.max = String(duration());
@@ -888,7 +917,6 @@ function render(jump?: number) {
     badge.dataset.hostIncluded=String(status.included);badge.title=status.detail;badge.setAttribute("aria-label",status.detail);
     cassetteLength.append(badge);
   }
-  button("previous").disabled = button("next").disabled = !ep;
   button("record").disabled = !s;
   button("eject").disabled = !s;
   button("archive-link").disabled = !s;
@@ -898,7 +926,7 @@ function render(jump?: number) {
   const next = ep ? ep.id + ep.revision : "";
   if (next !== key) {
     const generation=++mediaLoadGeneration,epoch=sessionEpoch;
-    key=next;loaded=false;mediaStatus=ep?"loading":"idle";pendingSeek=jump;
+    key=next;loaded=false;mediaStatus=ep?"loading":"idle";pendingSeek=jump;playRequested=undefined;
     audio.onloadedmetadata=audio.onerror=null;
     audio.pause();URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
     if(ep){
@@ -906,7 +934,7 @@ function render(jump?: number) {
       const currentLoad=()=>epoch===sessionEpoch&&generation===mediaLoadGeneration&&key===next;
       const fail=()=>{
         if(!currentLoad())return;
-        loaded=false;mediaStatus="failed";
+        loaded=false;mediaStatus="failed";playRequested=undefined;
         audio.onloadedmetadata=audio.onerror=null;audio.pause();
         URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
         update();message("Cassette unavailable. Tap Play to retry.","error");
@@ -921,7 +949,10 @@ function render(jump?: number) {
             loaded=true;mediaStatus="ready";
             if(pendingSeek!==undefined&&Number.isFinite(audio.duration))
               audio.currentTime=clamp(pendingSeek,0,audio.duration);
-            pendingSeek=undefined;update();
+            pendingSeek=undefined;
+            const wanted=playRequested;playRequested=undefined;update();
+            if(wanted&&wanted.generation===generation&&wanted.interruption===mediaInterruptionEpoch&&wanted.episode===ep?.id&&!document.hidden&&!hostBackground)
+              void startPlayback();
           };
           audio.onerror=()=>{if(currentLoad()&&audio.src===url)fail();};
           audio.src=url;audio.load();
@@ -953,6 +984,7 @@ async function remove(path: string, question: string, title: string) {
   panel(title);
 }
 function panel(title: string, back=false) {
+  cancelPendingPlayback();
   const previous=dialog.open?dialog.dataset.sheet||"":"";
   const currentVariant=dialog.dataset.variant;
   const wasClosing=closing;
@@ -1028,7 +1060,7 @@ function panel(title: string, back=false) {
   }
   if (title === "Join a station") {
     say("Paste a link or code from your family. Joining gives you access to that station; it does not share any recordings.");
-    const invite=input();invite.placeholder="Invitation link or code";invite.autocomplete="off";invite.spellcheck=false;
+    const invite=input();invite.placeholder="Invitation link or code";invite.autocomplete="off";invite.spellcheck=false;invite.enterKeyHint="go";
     const error=el("p","","inline-form-feedback");error.setAttribute("role","alert");error.hidden=true;
     const errorId="invite-help-"+crypto.randomUUID();error.id=errorId;invite.setAttribute("aria-describedby",errorId);
     const setError=(text:string)=>{error.textContent=text;error.hidden=!text;invite.setAttribute("aria-invalid",String(!!text));};
@@ -1045,6 +1077,7 @@ function panel(title: string, back=false) {
         invite.focus();
       }finally{join.disabled=false;join.replaceChildren(icon(UserPlus,16),"Join station");}
     },UserPlus,"primary");
+    invite.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();join.click();}});
     append(join);
   }
   if (title === "Profile") {
@@ -1280,11 +1313,6 @@ function panel(title: string, back=false) {
   }
   if (title === "Cassettes") {
     say("Every broadcast from " + s.name + " becomes a cassette.");
-    item("Memory Finder",()=>panel("Memory Finder"),Search);
-    item("Family letters",()=>panel("Family letters"),BookOpen);
-    item("Localized recordings",()=>panel("Localized recordings"),AudioLines);
-    if(owner)item("Editorial review",()=>panel("Editorial review"),BookOpen);
-    if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
     if(!episodes().length){
       const empty=el("div","","archive-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(CassetteTape,27));
       const explanation=busy()?"Your broadcast is being prepared. Return here when the cassette is ready.":
@@ -1315,6 +1343,7 @@ function panel(title: string, back=false) {
       hardware3D.attach(tile, "archive");
     }
     if (grid.childElementCount) append(grid);
+    if(ep)append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));
     // A failed older cassette can otherwise be hidden by a newer ready show.
     // Expose only real failed dates and let the owner retry that exact ID.
     const archiveSignature=()=>JSON.stringify([s?.id,s?.name,s?.pending,s?.episodes.map(e=>[e.id,e.revision,e.status,e.day])]);
@@ -1336,6 +1365,13 @@ function panel(title: string, back=false) {
         else say(date(e.day)+" · Awaiting station owner retry.");
       }
     }
+    const tools=el("section","","archive-secondary"),actions=el("div","","archive-secondary-actions");
+    tools.append(el("h3","More from your archive"),actions);
+    actions.append(action("Memory Finder",()=>panel("Memory Finder"),Search,"item"),
+      action("Family letters",()=>panel("Family letters"),BookOpen,"item"),
+      action("Localized recordings",()=>panel("Localized recordings"),AudioLines,"item"));
+    if(owner)actions.append(action("Editorial review",()=>panel("Editorial review"),BookOpen,"item"));
+    append(tools);
   }
   if(title==="Localized recordings"){
     const stationId=s.id,epoch=sessionEpoch;
@@ -2099,23 +2135,47 @@ function recorder(p: Part | undefined, offset: number) {
     stop();
     URL.revokeObjectURL(preview);
   };
+  function captureFace(state:"ready"|"requesting"|"recording",clockNode:HTMLElement,control:HTMLElement,copy:string,tail:HTMLElement){
+    const current=area.querySelector<HTMLElement>(".recorder-face");
+    if(!current||current.dataset.recordState==="preview"){
+      const face=faceplate(state,clockNode,control);
+      const status=el("p",copy,"record-status");status.setAttribute("aria-live","polite");
+      const extra=el("div","","record-tail");extra.append(tail);
+      area.replaceChildren(face,status,extra);
+    }else{
+      current.dataset.recordState=state;
+      current.querySelector(".recorder-state")!.textContent=state==="ready"?"STANDBY":state==="requesting"?"MIC REQUEST":"REC";
+      current.querySelector(".record-clock")!.replaceWith(clockNode);
+      const well=current.querySelector<HTMLElement>(".recorder-keywell")!;
+      const keyboardFocus=well.querySelector("button")?.matches(":focus-visible")===true;
+      well.replaceChildren(control);
+      physicalKey(current,control,"key");
+      if(keyboardFocus)control.focus({preventScroll:true});
+      area.querySelector(".record-status")!.textContent=copy;
+      area.querySelector(".record-tail")!.replaceChildren(tail);
+    }
+  }
   function reset() {
     URL.revokeObjectURL(preview);
     bar.dataset.listening = "false";
     for (const b of bars) b.style.height = "4px";
-    area.replaceChildren(
-      faceplate("ready", el("div", "0:00", "record-clock"), action("Start recording", start, Mic, "mechanical-key")),
-      el("p", "Ready when you are.", "record-status"));
-    if (p) area.append(el("p", "Only you and " + p.name + " can access this reply. It is not processed by AI.", "privacy-note"));
-    else area.append(action("Story coach",()=>panel("Story coach"),AudioLines,"secondary"));
+    const tail=p?el("p","Only you and "+p.name+" can access this reply. It is not processed by AI.","privacy-note"):
+      action("Story coach",()=>panel("Story coach"),AudioLines,"secondary");
+    captureFace("ready",el("div","0:00","record-clock"),action("Start recording",start,Mic,"mechanical-key"),"Ready when you are.",tail);
+  }
+  function cancelRequest(){
+    if(!requesting)return;
+    requesting=false;++requestGeneration;release();
+    if(active){reset();area.querySelector(".record-status")!.textContent="Microphone canceled. Nothing recorded."; }
   }
   async function start() {
     if(!active||requesting||document.hidden)return;
+    if(notice.parentElement===article){noticeMotion?.cancel();notice.remove();notice.textContent="";clearTimeout(timer);}
     const generation=++requestGeneration;
     requesting=true;stopActiveRecording=interrupt;
-    area.replaceChildren(
-      faceplate("requesting", el("div", "0:00", "record-clock")),
-      el("p", "Waiting for microphone…", "record-status"));
+    captureFace("requesting",el("div","0:00","record-clock"),
+      action("Cancel",cancelRequest,X,"mechanical-key"),"Waiting for microphone…",
+      el("p","Nothing is captured until you allow microphone access.","privacy-note"));
     try {
       const granted=await navigator.mediaDevices.getUserMedia({audio:true});
       if(!active||generation!==requestGeneration||document.hidden){
@@ -2135,7 +2195,7 @@ function recorder(p: Part | undefined, offset: number) {
         buf = new Uint8Array(256);
       ctx.createMediaStreamSource(stream).connect(a);
       const chunks: Blob[] = [];
-      let startedAt = 0;
+      let startedAt = 0, keyboardPreview=false;
       rec.ondataavailable=(e)=>chunks.push(e.data);
       rec.onerror=()=>{
         rec.onstop=null;stop();release();
@@ -2157,6 +2217,7 @@ function recorder(p: Part | undefined, offset: number) {
         }
         const player = el("audio");
         player.controls = true;
+        player.tabIndex=0;
         player.src = preview = URL.createObjectURL(blob);
         const id = crypto.randomUUID(),
           lang = language(s?.lang||"en-IN"),
@@ -2179,6 +2240,7 @@ function recorder(p: Part | undefined, offset: number) {
           area.append(field("Spoken language", lang), option,memoryOption);
           if(aiConfigured===false)area.append(el("p","AI processing is not configured on this server. Your original voice can still be shared.","privacy-note"));
         }
+        const uploadStatus=el("p","","record-upload-feedback");uploadStatus.hidden=true;uploadStatus.setAttribute("aria-live","polite");
         const buttons = el("div", "", "record-actions"),
           discard = action("Discard", reset, Trash2, "secondary");
         const send = action(
@@ -2193,6 +2255,9 @@ function recorder(p: Part | undefined, offset: number) {
               f.set("memory_opt_in",String(memoryOptIn.checked&&consent.checked&&aiConfigured!==false));
             }
             send.disabled=discard.disabled=true;
+            lang.disabled=consent.disabled=memoryOptIn.disabled=true;
+            uploadStatus.hidden=false;delete uploadStatus.dataset.error;uploadStatus.removeAttribute("role");
+            uploadStatus.textContent=p?"Sending your private reply…":"Sharing your recording…";
             const label=p?"Send privately":"Share with station";
             send.replaceChildren(icon(Send,16),p?"Sending…":"Sharing…");
             try {
@@ -2206,8 +2271,15 @@ function recorder(p: Part | undefined, offset: number) {
               message(saved,"success");
               try{await refresh();}
               catch{if(epoch===sessionEpoch){connection(true);message(saved+". Reconnecting…","success");}}
+            } catch(error){
+              if(active&&uploadStatus.isConnected){
+                uploadStatus.dataset.error="true";uploadStatus.setAttribute("role","alert");
+                uploadStatus.textContent=(error instanceof Error?error.message:"Could not share.")+" Your preview is still here; retry the same request when ready.";
+              }
             } finally {
               send.disabled=discard.disabled=false;
+              lang.disabled=false;consent.disabled=aiConfigured===false;
+              memoryOptIn.disabled=!consent.checked||aiConfigured===false;
               send.replaceChildren(icon(Send,16),label);
             }
           },
@@ -2215,13 +2287,18 @@ function recorder(p: Part | undefined, offset: number) {
           "primary",
         );
         buttons.append(discard, send);
-        area.append(buttons);
+        area.append(uploadStatus,buttons);
         area.append(el("p", p
           ? "This reply is sent privately and never processed by Sarvam."
           : "Only members of "+(s?.name||"your station")+" can listen. Nothing uploads until you share; AI processing is optional.", "privacy-note"));
+        if(keyboardPreview)player.focus({preventScroll:true});
       };
-      const end = action("Stop", stop, Square, "mechanical-key"),
-        elapsed = el("div", "0:00", "record-clock");
+      const end = action("Stop",()=>{
+        keyboardPreview=end.matches(":focus-visible");
+        end.disabled=true;end.replaceChildren(icon(Square,16),"Preparing preview…");
+        const status=area.querySelector(".record-status");if(status)status.textContent="Microphone off · preparing preview…";
+        stop();
+      },Square,"mechanical-key"),elapsed=el("div","0:00","record-clock");
       startedAt = performance.now();
       rec.start();
       stopActiveRecording=interrupt;
@@ -2229,7 +2306,8 @@ function recorder(p: Part | undefined, offset: number) {
       hardware3D.recording(ui("case"),true);
       button("record").setAttribute("aria-pressed","true");
       bar.dataset.listening = "true";
-      area.replaceChildren(faceplate("recording", elapsed, end), el("p", "Recording · 60 second limit", "record-status"));
+      captureFace("recording",elapsed,end,"Recording · 60 second limit",
+        el("p",p?"Only you and the recipient can hear this after you send it.":"Microphone on. Nothing uploads until you share.","privacy-note"));
       const begin = performance.now();
       timer = window.setInterval(() => {
         const t = (performance.now() - begin) / 1000;
@@ -2486,7 +2564,7 @@ function showEmailSent(){
   const badge=el("span","","notice-icon");badge.append(icon(Check,24));
   const info=el("div");info.append(el("strong","Sign-in code sent"),el("small",signInEmail));
   receipt.append(badge,info);content.insertBefore(receipt,copy.nextSibling);
-  const token=input("","text");token.required=true;token.placeholder="Enter email code";token.inputMode="numeric";token.autocomplete="one-time-code";token.name="code";token.spellcheck=false;token.pattern="[0-9]{6,10}";token.maxLength=10;
+  const token=input("","text");token.required=true;token.placeholder="Enter email code";token.inputMode="numeric";token.enterKeyHint="go";token.autocomplete="one-time-code";token.name="code";token.spellcheck=false;token.pattern="[0-9]{6,10}";token.maxLength=10;
   const verify=sessionForm(content,[field("Verification code",token)],"Verify code",async()=>{
     if(!auth)throw new Error("Unavailable");
     const {data:result,error}=await auth.auth.verifyOtp({email:signInEmail,token:token.value.trim(),type:"email"});
@@ -2572,7 +2650,7 @@ function showJoinStation(){
   const ticket=el("div","","editorial-notice join-ticket"),badge=el("span","","notice-icon");badge.append(icon(UserPlus,24));
   const info=el("div");info.append(el("strong","Private invitation"),el("small",storedInvite()?"Invitation received · confirmed when you join":"Join with a link or code"));ticket.append(badge,info);content.insertBefore(ticket,copy.nextSibling);
   const display=input(data.name==="Listener"?"":data.name);display.maxLength=32;display.setAttribute("autocomplete","nickname");display.placeholder="Your name";
-  const inv=input(storedInvite());inv.autocomplete="off";inv.spellcheck=false;inv.placeholder="Invitation link or code";
+  const inv=input(storedInvite());inv.autocomplete="off";inv.spellcheck=false;inv.enterKeyHint="go";inv.placeholder="Invitation link or code";
   const f=sessionForm(content,[field("Your display name",display),field("Invitation",inv)],"Join station",async()=>{
     const code=inviteCode(inv.value);
     if(!code)throw new ApiError("Paste a valid invitation link or code.",422);
@@ -2624,7 +2702,7 @@ function persistResume(force=false){
 audio.addEventListener("timeupdate",()=>persistResume());
 audio.addEventListener("pause",()=>persistResume(true));
 function onBackground(){
-  ++mediaInterruptionEpoch;
+  ++mediaInterruptionEpoch;cancelPendingPlayback();
   persistResume(true);pauseActiveRecording();stopActiveCoach?.();audio.pause();
   for(const a of dialog.querySelectorAll("audio"))a.pause();
 }
@@ -2649,7 +2727,7 @@ function revealRadio(){
 function clearAccount(){
   ++sessionEpoch;++revision;stopUpdates();accountIdentity="";loadingAccount=undefined;
   root.dataset.session="boot";notice.remove();notice.textContent="";clearTimeout(timer);
-  pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
+  pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;playRequested=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
   lockedSignIn=false;finishClose(false);
   privateNoteId=undefined;familyLetterId=undefined;familyLetterMode="manual";localizationId=localizationDropId=undefined;data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;

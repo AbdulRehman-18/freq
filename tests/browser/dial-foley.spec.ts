@@ -22,10 +22,10 @@ test('trusted dial turns schedule quiet short real Web Audio only while moving',
     const origGain=AudioContext.prototype.createGain,origStart=AudioBufferSourceNode.prototype.start,origStop=AudioBufferSourceNode.prototype.stop;
     AudioContext.prototype.createGain=function(){const g=origGain.call(this);recentGain=g;return g;};
     AudioBufferSourceNode.prototype.start=function(...args:Parameters<AudioBufferSourceNode['start']>){
-      if(this.buffer&&this.buffer.duration>.018&&this.buffer.duration<.022){let peak=0;for(const x of this.buffer.getChannelData(0))peak=Math.max(peak,Math.abs(x));log.starts.push({time:performance.now(),duration:this.buffer.duration,peak,loop:this.loop,gain:recentGain?.gain.value??-1});}
+      if(this.buffer&&this.buffer.duration>.009&&this.buffer.duration<.011){let peak=0;for(const x of this.buffer.getChannelData(0))peak=Math.max(peak,Math.abs(x));log.starts.push({time:performance.now(),duration:this.buffer.duration,peak,loop:this.loop,gain:recentGain?.gain.value??-1});}
       return origStart.apply(this,args);
     };
-    AudioBufferSourceNode.prototype.stop=function(...args:Parameters<AudioBufferSourceNode['stop']>){if(this.buffer&&this.buffer.duration>.018&&this.buffer.duration<.022)log.stops++;return origStop.apply(this,args);};
+    AudioBufferSourceNode.prototype.stop=function(...args:Parameters<AudioBufferSourceNode['stop']>){if(this.buffer&&this.buffer.duration>.009&&this.buffer.duration<.011)log.stops++;return origStop.apply(this,args);};
   });
   const log=()=>page.evaluate(()=> (window as typeof window & {__dialFoleyLog:{starts:{time:number;duration:number;peak:number;loop:boolean;gain:number}[];stops:number}}).__dialFoleyLog);
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
@@ -43,7 +43,7 @@ test('trusted dial turns schedule quiet short real Web Audio only while moving',
   for(let i=1;i<=5;i++){const a=i*Math.PI/10;await page.mouse.move(cx+r*Math.sin(a),cy-r*Math.cos(a));await page.waitForTimeout(88);}
   await expect.poll(async()=> (await log()).starts.length).toBeGreaterThanOrEqual(2);
   const started=await log();expect(started.starts.length).toBeLessThanOrEqual(2);
-  for(const s of started.starts){expect(s.duration).toBeCloseTo(DETENT_SECONDS,3);expect(s.peak).toBeLessThan(.71);expect(s.loop).toBe(false);expect(s.gain).toBeGreaterThan(0);expect(s.gain).toBeLessThanOrEqual(.121);}
+  for(const s of started.starts){expect(s.duration).toBeCloseTo(DETENT_SECONDS,3);expect(s.peak).toBeLessThan(.71);expect(s.loop).toBe(false);expect(s.gain).toBeGreaterThan(0);expect(s.gain).toBeLessThanOrEqual(.076);}
   for(let i=1;i<started.starts.length;i++)expect(started.starts[i].time-started.starts[i-1].time).toBeGreaterThanOrEqual(DETENT_MIN_INTERVAL_MS-5);
   await page.mouse.up();const quiet=(await log()).starts.length;await page.waitForTimeout(420);expect((await log()).starts).toHaveLength(quiet);
   await dial.focus();await page.keyboard.down("ArrowRight");await page.waitForTimeout(120);await page.keyboard.up("ArrowRight");

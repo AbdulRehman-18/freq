@@ -158,3 +158,12 @@ Commit-ready schema-v6 release. Validation: 61 backend, 8 unit checks, TypeScrip
 Local schema-v6 checkpoint, no new migration. The station owner can explicitly prepare a de-identified unpublished source/proposal packet and manually import a matching advisory report. Distinct optional official CLI contract accepts only an immutable fictional sample behind Cowork-created-agent identity, owner-reviewed deny-all settings, one-use and daily-limit gates. Standard container has no CLI and no live entitlement is assumed. No automated publication or family-data transfer.
 
 Verification: **67 backend**, **8 unit**, TypeScript, **34 ordinary + 8 guarded Chromium scenarios**, actual responsive review proof at 320/390/1440. Exact bundle `radio.b6f84d39b5cd.js`. No new real Cowork calls or hosted changes. See [operator gate](RENDER.md#phase-6g-optional-cowork-editorial-review). Owner commit and matching hosted deployment remain separate.
+
+
+## Phase 6H radio experience polish
+
+No new features, provider requests, schema changes or hardware redesign. The radio/cassette pixels at rest are identical; stable in-place playback, current host status, cassette-first Archive, native-sized key hit regions, in-place recorder, cancelable mic permission, confirmed retry-safe upload feedback, keyboard join and a short 10ms detent. Shared WebGL initialization is deferred until the authorized shell is visible; no startup speed claim. The first-time station timezone note now has a consistent full-width row.
+
+Isolated synthetic proof: 390px case and cassette crops pixel-identical (62,264 and 30,940 pixels). Cassette stays at y316 during playback instead of jumping to y230, record/stop keys both y670, first archive cassette begins y357 instead of y685. No horizontal overflow at 320/390/1440. One local software-WebGL run: mic-ready 919→599ms, preview 165→117ms; hardware startup remained expensive. Physical device and live hosting are separate verification gates.
+
+Validation: **67/67 backend**, **8/8 unit**, TypeScript, **37 ordinary + 8 guarded Chromium scenarios** passed; additional actual synthetic invitation keyboard redemption and before/after pixel proofs. Final reproducible bundle `radio.912633e7ac36.js`, critical CSS `session.a53bed1f94b0.css`. No real model calls, production modifications or native device rebuild. Owner commit and deployment remain separate.

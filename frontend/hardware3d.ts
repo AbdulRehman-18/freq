@@ -478,6 +478,7 @@ class Hardware {
   private environment?: T.WebGLRenderTarget;
   private failed = false;
   private raf = 0;
+  private warming = false;
   private reduce = matchMedia("(prefers-reduced-motion: reduce)");
   private lastTick = 0;
   private resize = new ResizeObserver((records) => {
@@ -566,7 +567,7 @@ class Hardware {
   }
   attach(element: HTMLElement, kind: Kind) {
     if (this.entries.has(element)) return;
-    this.start();
+    // Keep the CSS hardware usable while the authorized session shell loads.
     if (this.failed) { element.dataset.hardwareRenderer = "css"; return; }
     const canvas = document.createElement("canvas");
     canvas.className = "hardware-canvas";
@@ -634,8 +635,20 @@ class Hardware {
     if (this.entries.get(element)?.pressed === key) this.press(element, "");
   }
   private request() {
-    if (!this.raf && !this.failed && !document.hidden)
-      this.raf = requestAnimationFrame((t) => this.frame(t));
+    if (this.failed || document.hidden) return;
+    if (!this.renderer) {
+      if (this.warming || ![...this.entries.values()].some(e=>e.visible&&e.element.isConnected))return;
+      this.warming=true;
+      // Give authorized HTML controls a real paint before environment compilation.
+      // Final physical materials and geometry are unchanged.
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        this.warming=false;
+        if(document.hidden||this.failed||![...this.entries.values()].some(e=>e.visible&&e.element.isConnected))return;
+        this.start();this.request();
+      }));
+      return;
+    }
+    if (!this.raf) this.raf = requestAnimationFrame((t) => this.frame(t));
   }
   private frame(time: number) {
     this.raf = 0;
