@@ -1036,3 +1036,12 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 .root .private-note-transcript{padding:10px 12px;border:1px solid #39342e;border-radius:10px;color:#a7a197;font-size:12px;line-height:1.55}
 .root .private-note-transcript p{white-space:pre-wrap;overflow-wrap:anywhere}
 .root .private-note-open{min-height:44px}
+
+/* Private family letters use the existing archive/page and form controls. */
+.root .letter-form{display:flex;flex-direction:column;gap:14px;min-width:0}
+.root .letter-form input:not([type=checkbox]),.root .letter-form select,.root .letter-form textarea{width:100%;min-width:0;font-size:16px;min-height:44px}
+.root .letter-form input[type=file]{padding:9px;white-space:normal}
+.root .letter-form input[type=file]::file-selector-button{border:0;border-radius:8px;padding:8px 10px;background:#37312b;color:#f4efe6;font:inherit;margin-right:10px}
+.root .letter-form textarea{resize:vertical;line-height:1.55}
+.root .letter-card strong{max-width:100%;overflow-wrap:anywhere}
+.root .letter-form .memory-actions button[hidden]{display:none}

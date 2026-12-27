@@ -67,16 +67,16 @@ try:
         exists=db.execute("select to_regnamespace('freq') is not null").fetchone()[0]
         require(exists == verify_empty,"Namespace does not match the selected migration/empty-existing mode")
         if verify_empty:
-            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status","story_memory","private_notes"}
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status","story_memory","private_notes","family_letters"}
             metadata=db.execute("select c.relname,c.relrowsecurity from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='freq' and c.relkind in ('r','p')").fetchall()
             require({name for name,_ in metadata}==expected and all(rls for _,rls in metadata),"Unexpected existing schema/RLS")
-            require(db.execute("select version from freq.schema_migrations order by version").fetchall()==[(1,),(2,),(3,),(4,)],"Unexpected existing schema version")
+            require(db.execute("select version from freq.schema_migrations order by version").fetchall()==[(1,),(2,),(3,),(4,),(5,)],"Unexpected existing schema version")
             for table in sorted(expected-{"schema_migrations","service_status"}):
                 require(db.execute("select count(*) from freq."+table).fetchone()[0]==0,"Existing FREQ records; fixture refused")
         rls=db.execute("select relrowsecurity from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='storage' and c.relname='objects'").fetchone()
         broad=db.execute("select count(*) from pg_catalog.pg_policies where schemaname='storage' and tablename='objects' and ('public'=any(roles) or 'anon'=any(roles) or 'authenticated'=any(roles))").fetchone()[0]
         require(rls and rls[0] and broad==0,"Unexpected Storage RLS policy")
-    print("Exact TLS DB and "+("empty existing v4 namespace" if verify_empty else "fresh dedicated namespace")+" verified",flush=True)
+    print("Exact TLS DB and "+("empty existing v5 namespace" if verify_empty else "fresh dedicated namespace")+" verified",flush=True)
 except (SmokeStop,psycopg.Error) as exc:
     print("Stopped before hosted fixture:",str(exc) if isinstance(exc,SmokeStop) else type(exc).__name__)
     raise SystemExit(1)
@@ -149,14 +149,14 @@ with tempfile.TemporaryDirectory(prefix="freq-hosted-smoke-") as temp:
                 tables=q("select c.relname as name,c.relrowsecurity as rls from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='freq' and c.relkind='r'")
                 expected=set(api.schema)|set(api.additional_schema)
                 require({r["name"] for r in tables}==expected and all(r["rls"] for r in tables),"Unexpected FREQ table manifest/RLS")
-                require([r["version"] for r in ledger]==[1,2,3,4],"Unexpected migration ledger")
+                require([r["version"] for r in ledger]==list(range(1,api.SCHEMA_VERSION+1)),"Unexpected migration ledger")
                 for role in ("anon","authenticated"):
                     grant=q("select has_schema_privilege(cast(:role as name),'freq','USAGE') as permitted",role=role)[0]["permitted"]
                     require(not grant,"Direct client schema grant")
                     for table in expected:
                         allowed=q("select has_table_privilege(cast(:role as name),cast(:table as text),'SELECT') as allowed",role=role,table="freq."+table)[0]["allowed"]
                         require(not allowed,"Direct client table grant")
-            print("Schema v2 verified: 12 exact FREQ tables, all RLS enabled; no anon/authenticated grants",flush=True)
+            print(f"Schema v{api.SCHEMA_VERSION} verified: {len(expected)} exact FREQ tables, all RLS enabled; no anon/authenticated grants",flush=True)
 
             def tracked_obj(key,method="GET",data=None):
                 if method=="POST":created_keys.add(key)

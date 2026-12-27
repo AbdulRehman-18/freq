@@ -18,6 +18,10 @@ Playback pauses on lifecycle interruption rather than continuing privately throu
 
 References: [Apple audio route changes](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes), [Apple interruptions](https://developer.apple.com/documentation/avfaudio/avaudiosession/interruptionnotification), [WKWebView microphone control](https://developer.apple.com/documentation/webkit/wkwebview/setmicrophonecapturestate(_:completionhandler:)), [Android audio output](https://developer.android.com/media/platform/output).
 
+## Family letters photo selection
+
+The Phase 6D Document AI scan is verified in the shared web client using a synthetic Chromium file input and mocked provider. Use the hosted site in a mobile browser for photo selection. The existing Android hybrid deliberately disables arbitrary file/content URL access and does not implement `WebChromeClient.onShowFileChooser`; [Android's default cancels file requests](https://developer.android.com/reference/android/webkit/WebChromeClient#onShowFileChooser(android.webkit.WebView,%20android.webkit.ValueCallback%3Candroid.net.Uri[]%3E,%20android.webkit.WebChromeClient.FileChooserParams)). A separate native gate must add a user-initiated one-image system picker, validate its scoped read URI and MIME/size, and verify cancellation, rotation, backgrounding and actual JPEG/PNG selection/upload on a physical Android device. Do not enable broad file access, filesystem paths, storage permissions or a generic JS bridge. iOS WKWebView physical photo selection is also unverified. No native binary or permission settings changed in this checkpoint; manual letters remain available without file selection.
+
 ## Build and physical test checklist
 
 Use the existing scripts from the repository root. They overwrite their single ignored canonical build outputs; do not make project copies. Building does not install, launch or transfer an app, and does not include server secrets.
@@ -47,6 +51,7 @@ Before claiming device-ready, exercise the actual physical phone(s) against the 
 | Microphone | Deny, retry, allow; deny while backgrounding; never record after leaving before the permission response, camera denied. Record ten seconds, stop, preview, discard. No accidental upload. |
 | Playback and route changes | Actually hear a test episode; unplug headphones, lock/unlock and switch apps. Capture/output stop safely; no automatic restart. Check a real incoming interruption and permission behavior. |
 | Real account lifetime | Verify new station creation, consent-off upload, one manual broadcast, second-member access/private reply, archive and logout. Explicitly authorize any provider calls or actual email sends. |
+| Family letter photo | Select one fictional JPEG/PNG using the OS picker, cancel safely, verify nothing leaves before explicit consent, review text privately and revoke sharing. Android hybrid picker and iOS physical selection are pending. |
 | Packaging | Validate exact HTTPS origin, signatures, version, safe areas and keyboard on multiple devices; no signing secrets in repo. |
 
 Browser fixture tests prove the shared client's behavior; SDK compilation and package signature checks are not proof of device microphone permission, route notifications, real external email delivery, or physical audio focus. In particular, mobile OS interruption/focus behavior must be checked on hardware; do not promise that a generic Android WebView focus event maps to a specific phone's behavior.

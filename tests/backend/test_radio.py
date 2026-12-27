@@ -1041,3 +1041,155 @@ def test_dictate_late_result_discarded_after_version_revocation_and_member_remov
     monkeypatch.setattr(dictate,"_post",remove_during_call)
     r=author.post(path2+"/dictate",json={"consent":True});assert r.status_code==403 and "Private words" not in r.text
     with api.transaction(write=False) as q:assert not q("select * from private_notes where drop_id=:d",d=other)
+
+
+def fictional_letter_png():
+    # Real, tiny, one-page PNG with a synthetic metadata marker to test that
+    # normalization sends a re-encoded photo rather than original bytes.
+    import struct,zlib
+    def chunk(tag,data):
+        return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",64,64,8,2,0,0,0))
+            +chunk(b"tEXt",b"Comment\x00fictional-metadata-marker")
+            +chunk(b"IDAT",zlib.compress((b"\x00"+b"\xf0\xe8\xd8"*64)*64))+chunk(b"IEND",b""))
+
+
+def letter_form(c,s,key=None,consent="true",data=None):
+    return c.post(f"/stations/{s}/letters/scan",files={"photo":("fictional.png",data if data is not None else fictional_letter_png(),"image/png")},
+          data={"request_id":key or uuid4().hex,"consent":consent,"language":"en-IN","content_type":"handwritten"})
+
+
+def test_family_letter_manual_private_share_revoke_and_member_removal():
+    owner,author,listener,outsider=[account() for _ in range(4)]
+    s=station(owner);join(owner,s,author);join(owner,s,listener)
+    base=f"/stations/{s}/letters";key=uuid4().hex
+    payload={"title":"Family recipe","body":"Fictional garden recipe","shared":False,"request_id":key}
+    assert outsider.get(base).status_code==403
+    assert outsider.post(base+"/manual",json=payload).status_code==403
+    assert author.post(base+"/manual",json={**payload,"shared":"true"}).status_code==422
+    assert author.post(base+"/manual",json={**payload,"body":"\u0000"}).status_code==422
+    result=author.post(base+"/manual",json=payload);assert result.is_success,result.text
+    row=result.json();path="/letters/"+row["id"]
+    assert row["body"]==payload["body"] and row["mine"] and not row["shared"]
+    assert author.post(base+"/manual",json=payload).json()["id"]==row["id"]
+    for other in (owner,listener):
+        assert other.get(base).json()==[] and other.get(path).status_code==403
+    assert payload["body"] not in author.get("/state").text
+    assert author.post(path+"/save",json={"title":"Recipe","body":"Reviewed words","shared":True,"version":"wrong"}).status_code==409
+    updated=author.post(path+"/save",json={"title":"Recipe","body":"Reviewed words","shared":True,"version":row["version"]}).json()
+    assert updated["shared"] and listener.get(path).json()["body"]=="Reviewed words"
+    assert "version" not in listener.get(path).json() and "job_id" not in listener.get(path).text
+    assert outsider.get(path).status_code==403
+    assert owner.post(path+"/save",json={"title":"Changed","body":"Not yours","shared":True,"version":updated["version"]}).status_code==403
+    assert listener.post(path+"/poll",json={}).status_code==403
+    private=author.post(path+"/save",json={"title":"Recipe","body":"Reviewed words","shared":False,"version":updated["version"]}).json()
+    assert listener.get(path).status_code==403
+    assert author.request("DELETE",path,json={"version":updated["version"]}).status_code==409
+    assert author.request("DELETE",path,json={"version":private["version"]}).is_success
+    assert author.post(base+"/manual",json=payload).status_code==409
+    fresh=author.post(base+"/manual",json={**payload,"request_id":uuid4().hex,"shared":True}).json()
+    author_id=author.get("/state").json()["id"]
+    assert owner.delete(f"/stations/{s}/members/{author_id}").is_success
+    assert listener.get("/letters/"+fresh["id"]).status_code==403 and author.get(base).status_code==403
+
+
+def test_document_ai_exact_parse_status_results_and_photo_privacy(monkeypatch):
+    from backend import document_ai
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    monkeypatch.setattr(document_ai.memory,"_reserve",lambda actor:True)
+    owner,author,listener=[account() for _ in range(3)]
+    s=station(owner);join(owner,s,author);join(owner,s,listener)
+    calls=[];job="019ff577-91b7-7dde-b128-c5f418d06881"
+    def transport(method,path,**kw):
+        calls.append((method,path))
+        if method=="POST":
+            assert path=="/parse" and len(kw["headers"]["Idempotency-Key"])==64
+            assert kw["data"]=={"language":"en-IN","content_type":"handwritten","model":"sarvam-vision-v1","output_format":"json"}
+            name,image,mime=kw["files"]["file"]
+            assert name=="family-letter.jpg" and mime=="image/jpeg" and document_ai.image_header(image)=="mjpeg"
+            assert b"fictional-metadata-marker" not in image
+            return 201,{"job_id":job,"status":"pending"},None
+        if path.endswith("/status"):
+            return 200,{"job_id":job,"pipeline":"digitise","status":"completed"},None
+        assert path=="/"+job+"/results" and kw["params"]=={"format":"json"}
+        return 200,{"job_id":job,"type":"digitise","status":"completed","documents":[{"page_count":1,"pages":[{"page_num":1,"blocks":[
+            {"text":"Add fresh herbs.","layout_tag":"paragraph","reading_order":2},
+            {"text":"Garden recipe","layout_tag":"section-title","reading_order":1},
+            {"text":"Image description, not spoken words","layout_tag":"photograph","reading_order":3}
+        ]}]}]},None
+    monkeypatch.setattr(document_ai,"_transport",transport)
+    key=uuid4().hex
+    assert letter_form(author,s,key,consent="false").status_code==422
+    assert letter_form(author,s,key,data=b"not an image").status_code==422
+    assert letter_form(author,s,key,data=b"x"*4_000_001).status_code==413
+    assert calls==[]
+    r=letter_form(author,s,key);assert r.is_success,r.text
+    pending=r.json();path="/letters/"+pending["id"]
+    assert pending["status"]=="pending" and not pending["shared"] and not pending["body"] and "job_id" not in pending
+    assert letter_form(author,s,key).json()["id"]==pending["id"]
+    assert author.post(path+"/poll",json={}).json()["status"]=="pending" and len(calls)==1
+    assert listener.get(path).status_code==403
+    with api.transaction() as q:q("update family_letters set poll_after=0 where id=:l",l=pending["id"])
+    review=author.post(path+"/poll",json={}).json()
+    assert review["status"]=="partial" and review["body"]=="Garden recipe\n\nAdd fresh herbs." and not review["shared"]
+    assert len(calls)==3 and listener.get(path).status_code==403
+    assert "Garden recipe" not in author.get("/state").text
+    shared=author.post(path+"/save",json={"title":"Our recipe","body":"Reviewed garden recipe","shared":True,"version":review["version"]}).json()
+    assert listener.get(path).json()["body"]=="Reviewed garden recipe"
+    assert author.post(path+"/poll",json={}).json()["status"]=="saved" and len(calls)==3
+
+
+def test_document_ai_unknown_submission_and_late_revoked_result(monkeypatch):
+    from backend import document_ai
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    monkeypatch.setattr(document_ai.memory,"_reserve",lambda actor:True)
+    host,author=[account() for _ in range(2)];s=station(host);join(host,s,author)
+    job="019ff577-91b7-7dde-b128-c5f418d06882";calls=[]
+    def unknown(method,path,**kw):
+        calls.append(path);return 0,None,None
+    monkeypatch.setattr(document_ai,"_transport",unknown)
+    k=uuid4().hex;row=letter_form(author,s,k).json()
+    assert row["status"]=="unknown" and letter_form(author,s,k).json()["status"]=="unknown" and len(calls)==1
+    assert author.post("/letters/"+row["id"]+"/poll",json={}).json()["status"]=="unknown" and len(calls)==1
+    def submit(method,path,**kw):
+        return 201,{"job_id":job,"status":"pending"},None
+    monkeypatch.setattr(document_ai,"_transport",submit)
+    pending=letter_form(author,s).json();path="/letters/"+pending["id"]
+    with api.transaction() as q:q("update family_letters set poll_after=0 where id=:l",l=pending["id"])
+    def revoke(method,subpath,**kw):
+        if subpath.endswith("/status"):
+            assert author.request("DELETE",path,json={"version":pending["version"]}).is_success
+            return 200,{"job_id":job,"pipeline":"digitise","status":"completed"},None
+        return 200,{"job_id":job,"type":"digitise","status":"completed","documents":[{"page_count":1,"pages":[{"page_num":1,"blocks":[{"text":"Late private output","reading_order":1,"layout_tag":"paragraph"}]}]}]},None
+    monkeypatch.setattr(document_ai,"_transport",revoke)
+    r=author.post(path+"/poll",json={})
+    assert r.status_code==403 and "Late private output" not in r.text
+    assert author.get(path).status_code==403
+    assert not document_ai.valid_job("../../private")
+    assert document_ai.read_results(job,{"job_id":job,"type":"digitise","status":"completed","documents":[]}) is None
+    out=document_ai.prepare_image(fictional_letter_png())
+    assert out.startswith(b"\xff\xd8") and b"fictional-metadata-marker" not in out
+
+
+def test_document_ai_real_transport_is_exact_and_bounded(monkeypatch):
+    from backend import document_ai
+    from contextlib import contextmanager
+    monkeypatch.setenv("SARVAM_API_KEY","fixture-only-not-real")
+    class Response:
+        status_code=200;headers={"Retry-After":"3"}
+        def iter_bytes(self):yield b'{"status":"running"}'
+    @contextmanager
+    def stream(method,url,**kw):
+        assert method=="GET" and url=="https://api.sarvam.ai/doc-ai/v1/job/019ff577-91b7-7dde-b128-c5f418d06881/status"
+        assert kw["headers"]=={"api-subscription-key":"fixture-only-not-real"}
+        assert kw["timeout"]==10 and kw["follow_redirects"] is False and kw["trust_env"] is False
+        yield Response()
+    monkeypatch.setattr(document_ai.httpx,"stream",stream)
+    code,body,retry=document_ai._transport("GET","/019ff577-91b7-7dde-b128-c5f418d06881/status")
+    assert (code,body,retry)==(200,{"status":"running"},"3")
+    class Oversize(Response):
+        def iter_bytes(self):yield b"x"*1_000_001
+    @contextmanager
+    def excessive(*a,**kw):yield Oversize()
+    monkeypatch.setattr(document_ai.httpx,"stream",excessive)
+    assert document_ai._transport("GET","/x")== (0,None,None)

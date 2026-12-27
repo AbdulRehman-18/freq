@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import memory, dictate
+from . import memory, dictate, document_ai
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid, realtime_ready,
@@ -48,7 +48,7 @@ db = create_engine(
 )
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MAX_EPISODE_CLIPS = 24
 MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
@@ -106,6 +106,7 @@ additional_schema = {
     "service_status": "name text primary key, updated double precision, status text",
     "story_memory": "drop_id text primary key references drops(id) on delete cascade, permission_id text not null, category text not null default 'uncategorized', embedding_key text, embedding text, prism_key text, suggestion text",
     "private_notes": "drop_id text primary key references drops(id) on delete cascade, version text not null, note_text text not null default '', generation text, generation_until double precision not null default 0",
+    "family_letters": "id text primary key, station text not null references stations(id) on delete cascade, author text not null, version text not null, title text not null, body text not null default '', shared integer not null default 0 check(shared in (0,1)), scan_status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, created double precision not null",
 }
 indexes = [
     "create index if not exists member_person_idx on members(person,station)",
@@ -117,6 +118,7 @@ indexes = [
     "create index if not exists reply_source_idx on replies(source)",
     "create index if not exists invite_station_idx on invites(station,expires)",
     "create index if not exists staging_expiry_idx on object_staging(expires)",
+    "create index if not exists letter_station_idx on family_letters(station,created)",
 ]
 
 
@@ -156,10 +158,12 @@ def init():
             if q("select 1 from pg_roles where rolname='service_role'"):
                 q("revoke all on story_memory from service_role")
                 q("revoke all on private_notes from service_role")
+                q("revoke all on family_letters from service_role")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (3,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (4,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (5,:at) on conflict do nothing", at=time.time())
         if hosted:
             verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
@@ -698,6 +702,7 @@ def remove_member(q,s,p):
     check(q("delete from members where station=:s and person=:p returning person",s=s,p=p),
           "Member no longer belongs to this station",404)
     q("delete from invites where station=:s",s=s)
+    q("delete from family_letters where station=:s and author=:p",s=s,p=p)
     for reply in q("delete from replies where sender=:p and source in (select id from drops where station=:s) returning audio",s=s,p=p):
         purge(q,reply["audio"])
     for d in q("select * from drops where station=:s and author=:p",s=s,p=p):
@@ -1247,6 +1252,206 @@ def dictate_private_note(d:str,data:GeneratePrivateNote,u=User):
         check(current==source and row and row["version"]==version and row["generation"]==generation,"Recording or private note permission changed. Draft discarded.",409)
         q("update private_notes set generation=null,generation_until=0 where drop_id=:d and generation=:g",d=d,g=generation)
     return {**result,"version":version}
+
+
+# Family letters: explicit one-page OCR into a private draft, never an automatic
+# publication or Memory Finder input. Only reviewed text may be shared.
+class LetterContent(BaseModel):
+    title: str = Field(max_length=document_ai.MAX_TITLE)
+    body: str = Field(max_length=document_ai.MAX_BODY)
+    shared: StrictBool
+
+
+class NewLetter(LetterContent):
+    request_id: UUID
+
+
+class LetterEdit(LetterContent):
+    version: str = Field(min_length=1,max_length=64)
+
+
+class LetterVersion(BaseModel):
+    version: str = Field(min_length=1,max_length=64)
+
+
+def letter_content(data):
+    title=document_ai.clean_text(data.title,document_ai.MAX_TITLE)
+    body=document_ai.clean_text(data.body)
+    check(title and body,"Enter a title and text to save your letter",422)
+    return title,body,int(data.shared)
+
+
+def letter_row(q,l,u,author=False,write=False):
+    rows=q("select * from family_letters where id=:l",l=l)
+    check(rows and (rows[0]["author"]==u if author else rows[0]["author"]==u or rows[0]["shared"]==1))
+    if write:
+        lock_station(q,rows[0]["station"])
+        rows=q("select * from family_letters where id=:l",l=l)
+        check(rows and rows[0]["author"]==u)
+    member(q,rows[0]["station"],u)
+    return rows[0]
+
+
+def letter_public(q,row,u,full=True):
+    mine=row["author"]==u
+    if "author_name" in row:
+        name=row["author_name"]
+    else:
+        who=q("select name from profiles where id=:u",u=row["author"])
+        name=who[0]["name"] if who else None
+    status=row["scan_status"]
+    if status=="submitting" and row["poll_after"]<=time.time():status="unknown"
+    if status=="pending" and row["created"]+document_ai.SCAN_TTL<=time.time():status="unavailable"
+    public={"id":row["id"],"title":row["title"],"created":row["created"],"author":name or "Family member",
+            "mine":mine,"shared":row["shared"]==1,"status":status if mine else "shared"}
+    if mine:public.update(version=row["version"],poll_after=row["poll_after"] if status=="pending" else 0)
+    if full:public["body"]=row["body"]
+    return public
+
+
+def letter_existing(q,key,s,u,kind):
+    rows=q("select * from upload_requests where id=:k",k=key)
+    if not rows:return None
+    check(rows[0]==dict(id=key,actor=u,kind=kind,target=s),"Request already used for another action",409)
+    letters=q("select * from family_letters where id=:k and station=:s and author=:u",k=key,s=s,u=u)
+    check(letters,"Letter was deleted. Select a new photo or start a new letter.",409)
+    return letter_public(q,letters[0],u)
+
+
+def letter_quota(q,s,u):
+    n=q("select count(*) as n from family_letters where station=:s",s=s)[0]["n"]
+    own=q("select count(*) as n from family_letters where station=:s and author=:u",s=s,u=u)[0]["n"]
+    check(n<100 and own<20,"Letter limit reached. Delete an unused letter before adding more.",429)
+
+
+def letter_key(user,request_id):
+    return digest("letter:"+user+str(request_id))
+
+
+@app.get("/stations/{s}/letters")
+def family_letters(s:str,u=User):
+    with transaction(write=False) as q:
+        member(q,s,u)
+        # Only summary fields are fetched; no OCR body or provider job ID
+        # and no per-row profile round trips on the low-resource host.
+        rows=q("""select l.id,l.title,l.author,l.version,l.shared,l.scan_status,l.poll_after,l.created,p.name as author_name
+                  from family_letters l left join profiles p on p.id=l.author
+                  where l.station=:s and (l.shared=1 or l.author=:u) order by l.created desc limit 100""",s=s,u=u)
+        return [letter_public(q,row,u,False) for row in rows]
+
+
+@app.get("/letters/{l}")
+def read_letter(l:str,u=User):
+    with transaction(write=False) as q:
+        return letter_public(q,letter_row(q,l,u),u)
+
+
+@app.post("/stations/{s}/letters/manual")
+def create_letter(s:str,data:NewLetter,u=User):
+    title,body,shared=letter_content(data)
+    key=letter_key(u,data.request_id)
+    with transaction() as q:
+        lock_station(q,s);member(q,s,u)
+        existing=letter_existing(q,key,s,u,"letter-manual")
+        if existing:return existing
+        letter_quota(q,s,u)
+        q("insert into upload_requests values (:k,:u,'letter-manual',:s)",k=key,u=u,s=s)
+        q("""insert into family_letters(id,station,author,version,title,body,shared,scan_status,created)
+             values(:k,:s,:u,:v,:title,:body,:shared,'saved',:t)""",k=key,s=s,u=u,v=uid(),title=title,body=body,shared=shared,t=time.time())
+        return letter_public(q,letter_row(q,key,u,True),u)
+
+
+@app.post("/stations/{s}/letters/scan")
+def scan_letter(s:str,photo:UploadFile,request_id:Annotated[UUID,Form()],
+                consent: str=Form(""),language: str=Form("en-IN"),content_type:str=Form("mixed"),u=User):
+    check(consent=="true","Explicit permission to send this photo to Sarvam Document AI is required",422)
+    check(language in langs and content_type in ("printed","handwritten","mixed"),"Invalid document language or content type",422)
+    key=letter_key(u,request_id)
+    with transaction(write=False) as q:
+        member(q,s,u)
+        existing=letter_existing(q,key,s,u,"letter-scan")
+        if existing:return existing
+        letter_quota(q,s,u)
+    check(document_ai.configured(),"Document AI is unavailable. Write your letter manually.",409)
+    raw=photo.file.read(document_ai.MAX_IMAGE+1)
+    check(len(raw)<=document_ai.MAX_IMAGE,"Photo too large (4 MB maximum)",413)
+    try:prepared=document_ai.prepare_image(raw)
+    except ValueError as error:raise HTTPException(422,str(error)) from None
+    except RuntimeError:raise HTTPException(429,"Image processing is busy. Please retry.") from None
+    del raw
+    generation=uid()
+    with transaction() as q:
+        lock_station(q,s);member(q,s,u)
+        existing=letter_existing(q,key,s,u,"letter-scan")
+        if existing:return existing
+        letter_quota(q,s,u)
+        q("insert into upload_requests values (:k,:u,'letter-scan',:s)",k=key,u=u,s=s)
+        q("""insert into family_letters(id,station,author,version,title,scan_status,operation,poll_after,created)
+             values (:k,:s,:u,:v,'Scanned letter','submitting',:g,:p,:t)""",
+          k=key,s=s,u=u,v=uid(),g=generation,p=time.time()+45,t=time.time())
+    # A committed idempotency tombstone precedes submission; a lost response
+    # cannot trigger another Parse job. Only a normalized one-page JPEG leaves.
+    result=document_ai.submit(u,prepared,language,content_type,key)
+    del prepared
+    with transaction() as q:
+        row=letter_row(q,key,u,True,True)
+        check(row["operation"]==generation and row["scan_status"]=="submitting","Letter changed; scan response discarded",409)
+        q("update family_letters set scan_status=:state,job_id=:job,operation=null,poll_after=:next,version=:v where id=:k",
+          state=result["status"],job=result.get("job_id"),next=time.time()+result.get("delay",0),v=uid(),k=key)
+        return letter_public(q,letter_row(q,key,u,True),u)
+
+
+@app.post("/letters/{l}/poll")
+def poll_letter(l:str,u=User):
+    generation=uid();now=time.time()
+    with transaction() as q:
+        row=letter_row(q,l,u,True,True)
+        if row["scan_status"]=="submitting" and row["poll_after"]<=now:
+            q("update family_letters set scan_status='unknown',operation=null,version=:v where id=:l",v=uid(),l=l)
+            return letter_public(q,letter_row(q,l,u,True),u)
+        if row["scan_status"]!="pending" or row["poll_after"]>now:
+            return letter_public(q,row,u)
+        if row["poll_count"]>=document_ai.MAX_POLLS or row["created"]+document_ai.SCAN_TTL<=now:
+            q("update family_letters set scan_status='unavailable',job_id=null,operation=null,version=:v where id=:l",v=uid(),l=l)
+            return letter_public(q,letter_row(q,l,u,True),u)
+        check(document_ai.valid_job(row["job_id"]),"Document scan is unavailable",409)
+        q("update family_letters set operation=:g,poll_after=:next,poll_count=poll_count+1 where id=:l",g=generation,next=now+45,l=l)
+        job=row["job_id"]
+    result=document_ai.poll(job)
+    with transaction() as q:
+        row=letter_row(q,l,u,True,True)
+        check(row["operation"]==generation and row["scan_status"]=="pending" and row["job_id"]==job,
+              "Letter changed; scan response discarded",409)
+        state=result["status"];text=result.get("text","")
+        if state=="pending":
+            q("update family_letters set operation=null,poll_after=:next where id=:l",l=l,next=time.time()+result.get("delay",4))
+        else:
+            q("""update family_letters set scan_status=:state,body=:body,job_id=null,operation=null,poll_after=0,version=:v
+                 where id=:l""",state=state,body=text,v=uid(),l=l)
+        return letter_public(q,letter_row(q,l,u,True),u)
+
+
+@app.post("/letters/{l}/save")
+def save_letter(l:str,data:LetterEdit,u=User):
+    title,body,shared=letter_content(data)
+    with transaction() as q:
+        row=letter_row(q,l,u,True,True)
+        check(row["version"]==data.version,"Letter changed. Reopen it before editing.",409)
+        # Explicit save replaces the review draft and cancels any unfinished
+        # FREQ polling. No provider output can publish after this transaction.
+        q("""update family_letters set title=:title,body=:body,shared=:shared,scan_status='saved',
+             job_id=null,operation=null,poll_after=0,version=:v where id=:l""",
+          title=title,body=body,shared=shared,v=uid(),l=l)
+        return letter_public(q,letter_row(q,l,u,True),u)
+
+
+@app.delete("/letters/{l}")
+def delete_letter(l:str,data:LetterVersion,u=User):
+    with transaction() as q:
+        row=letter_row(q,l,u,True,True)
+        check(row["version"]==data.version,"Letter changed. Reopen it before deleting.",409)
+        q("delete from family_letters where id=:l",l=l)
+    return {"deleted":True}
 
 
 @app.get("/stations/{s}/episodes")

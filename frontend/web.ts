@@ -1,6 +1,10 @@
 import {
   Radio,
   CassetteTape,
+  BookOpen,
+  FileImage,
+  PenLine,
+  RefreshCw,
   Inbox,
   UserPlus,
   ChevronDown,
@@ -72,6 +76,7 @@ type Station = Person & {
 const memoryTopics:Record<string,string>={uncategorized:"Uncategorized",daily:"Daily life",news:"Family news",memories:"Memories",celebration:"Celebration",advice:"Advice",other:"Other"};
 type MemoryHit={segment:string;episode:string;revision:number;day:string;name:string;start:number;end:number;category:string;excerpt:string};
 type MemoryResponse={mode:"keyword"|"semantic";reason:string|null;searched:number;limit:number;results:MemoryHit[]};
+type FamilyLetter={id:string;title:string;body?:string;created:number;author:string;mine:boolean;shared:boolean;status:string;version?:string;poll_after?:number};
 function topicSelect(selected="",any=false){
   const picker=el("select");
   if(any)picker.add(new Option("Any topic",""));
@@ -126,7 +131,7 @@ async function api(
       method,cache:"no-store",
       headers:{"X-Freq":"1",Authorization:"Bearer "+token,...(body&&!multipart?{"Content-Type":"application/json"}:{})},
       body:multipart?body:JSON.stringify(body),
-      signal:AbortSignal.timeout(multipart?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")?60000:20000),
+      signal:AbortSignal.timeout(multipart?150000:path.startsWith("audio/")||path.endsWith("/private-note/dictate")||path.endsWith("/poll")?60000:20000),
     });
   } catch(error) {
     const timedOut=error instanceof DOMException&&(error.name==="TimeoutError"||error.name==="AbortError");
@@ -328,6 +333,8 @@ let cleanup: Run = () => {},
   revision = 0;
 let panelStateRefresh:((invalidated?:boolean)=>void)|undefined;
 let privateNoteId:string|undefined;
+let familyLetterId:string|undefined;
+let familyLetterMode:"scan"|"manual"="manual";
 const base = () => "stations/" + s!.id;
 const episodes = () => s?.episodes.filter((e) => e.status === "ready") || [];
 const current = () =>
@@ -944,15 +951,15 @@ function panel(title: string, back=false) {
   const live=getComputedStyle(dialog);
   const from={transform:live.transform,opacity:live.opacity};
   cleanup();cleanup=()=>{};panelStateRefresh=undefined;resetPanelMotion();
-  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" ? "archive" :
+  const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" || title === "Family letters" || title === "Letter editor" ? "archive" :
     title === "Station settings" || title === "New station" ? "settings" : "radio";
-  const variant = view === "radio" ? "sheet" : "page";
+  const variant = view === "radio" || title === "Letter editor" ? "sheet" : "page";
   if(previous&&previous!==title&&!back)panelTrail.push(previous);
   if(dialog.open&&currentVariant!==variant)dialog.close();
   dialog.dataset.variant=variant;dialog.dataset.sheet=title;
   setView(view);
   const head=el("div","","row sheet-heading");
-  const heading=el("h2",title==="Inbox"?"Private replies":title==="Cassettes"?"Cassette archive":title==="Station settings"?"Your station":title);
+  const heading=el("h2",title==="Inbox"?"Private replies":title==="Cassettes"?"Cassette archive":title==="Station settings"?"Your station":title==="Letter editor"?"Family letter":title);
   heading.id="panel-title";heading.tabIndex=-1;
   const hgroup=el("div","","sheet-title-group");
   if(panelTrail.length){
@@ -1266,6 +1273,7 @@ function panel(title: string, back=false) {
   if (title === "Cassettes") {
     say("Every broadcast from " + s.name + " becomes a cassette.");
     item("Memory Finder",()=>panel("Memory Finder"),Search);
+    item("Family letters",()=>panel("Family letters"),BookOpen);
     if(ep){append(el("p",hostAvailability(ep.parts,aiConfigured).detail,"host-explanation"));}
     if(!episodes().length){
       const empty=el("div","","archive-empty"),emblem=el("span","","empty-emblem");emblem.append(icon(CassetteTape,27));
@@ -1318,6 +1326,165 @@ function panel(title: string, back=false) {
         else say(date(e.day)+" · Awaiting station owner retry.");
       }
     }
+  }
+  if(title==="Family letters"){
+    const stationId=s.id,epoch=sessionEpoch;
+    let active=true,loading=false,sequence=0;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
+    say("Save the family recipes, little letters and handwritten memories you want to keep.");
+    const status=el("p","Loading family letters…","memory-status");status.setAttribute("role","status");
+    const results=el("div","","memory-results");
+    const actions=el("div","","memory-actions");
+    const newLetter=(mode:"scan"|"manual")=>{familyLetterId=undefined;familyLetterMode=mode;panel("Letter editor");};
+    actions.append(action("Scan a photo",()=>newLetter("scan"),FileImage,"primary"),action("Write a letter",()=>newLetter("manual"),PenLine,"secondary"));
+    const load=async()=>{
+      if(!current()||loading)return;loading=true;const n=++sequence;reload.disabled=true;status.textContent="Loading family letters…";results.replaceChildren();
+      try{
+        const letters=await api("stations/"+stationId+"/letters") as FamilyLetter[];
+        if(!current()||n!==sequence)return;
+        status.textContent=letters.length?letters.length+" letter"+(letters.length===1?"":"s"):"No letters yet";
+        if(!letters.length)results.append(el("p","Add a handwritten recipe or family letter. It stays private until you explicitly share its reviewed text.","privacy-note"));
+        for(const entry of letters){
+          const tile=action("",()=>{familyLetterId=entry.id;familyLetterMode="manual";panel("Letter editor");},undefined,"memory-result letter-card");
+          const top=el("span","","memory-result-top");top.append(el("strong",entry.title),el("small",entry.shared?"Shared with family":entry.status==="pending"||entry.status==="submitting"?"Scan pending":"Private draft"));
+          tile.append(top,el("span",entry.mine?"By you":"By "+entry.author,"memory-excerpt"));
+          results.append(tile);
+        }
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Letters unavailable. Retry.";}
+      finally{loading=false;if(current())reload.disabled=false;}
+    };
+    const reload=action("Reload letters",()=>load(),RefreshCw,"secondary");
+    append(actions,status,results,reload);
+    cleanup=()=>{active=false;++sequence;results.replaceChildren();};
+    void load();return;
+  }
+  if(title==="Letter editor"){
+    const stationId=s.id,epoch=sessionEpoch,id=familyLetterId;
+    let active=true;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
+    if(!id&&familyLetterMode==="scan"){
+      say("Photograph one page of a handwritten letter or recipe. Review the extracted words privately before deciding whether to share.");
+      const form=el("div","","letter-form"),photo=el("input");photo.type="file";photo.accept="image/jpeg,image/png";
+      const language=el("select");for(const [code,label] of Object.entries(languages))language.add(new Option(label,code));language.value=isLanguage(s.lang)?s.lang:"en-IN";
+      const kind=el("select");for(const [k,label] of [["mixed","Mixed / not sure"],["handwritten","Handwritten"],["printed","Printed"]])kind.add(new Option(label,k));
+      const consent=el("input");consent.type="checkbox";
+      const consentLabel=field("I have permission to send this selected photo to Sarvam Document AI for this scan.",consent);consentLabel.className="opt";
+      const status=el("p","","memory-status");status.setAttribute("role","status");
+      let busy=false,requestId=crypto.randomUUID();
+      const setState=()=>{
+        const selected=photo.files?.[0];
+        scan.disabled=busy||!selected||selected.size>4_000_000||!consent.checked||aiConfigured===false;
+        photo.disabled=language.disabled=kind.disabled=consent.disabled=busy;
+      };
+      const scan=action("Scan privately",async()=>{
+        const selected=photo.files?.[0];if(!selected||!consent.checked||busy)return;
+        busy=true;status.textContent="Sending this one photo for private OCR…";setState();
+        const data=new FormData();data.append("photo",selected);data.append("request_id",requestId);data.append("language",language.value);data.append("content_type",kind.value);data.append("consent","true");
+        try{
+          const result=await api("stations/"+stationId+"/letters/scan",data) as FamilyLetter;
+          if(!current())return;
+          familyLetterId=result.id;familyLetterMode="manual";panel(title,true);
+        }catch(error){if(current())status.textContent=(error instanceof Error?error.message:"Scan unavailable.")+" Retry the same selected photo to recover its request, or write manually."; }
+        finally{busy=false;if(current())setState();}
+      },FileImage,"primary");
+      const manual=action("Write manually instead",()=>{familyLetterMode="manual";panel(title,true);},PenLine,"secondary");
+      photo.addEventListener("change",()=>{requestId=crypto.randomUUID();consent.checked=false;const f=photo.files?.[0];status.textContent=f&&f.size>4_000_000?"Choose a photo under 4 MB.":f?"Photo selected. Review the permission before scanning.":"";setState();});
+      for(const control of [language,kind])control.addEventListener("change",()=>{requestId=crypto.randomUUID();consent.checked=false;setState();});
+      consent.addEventListener("change",setState);
+      if(aiConfigured===false)status.textContent="Document AI is unavailable here. You can still write a letter manually.";
+      form.append(field("Photo (JPEG or PNG, up to 4 MB)",photo),field("Document language",language),field("Type of writing",kind),
+        el("p","FREQ. strips photo metadata and sends only one normalized page after consent. The original photo is not saved by FREQ. Sarvam Document AI documents an 8-day retention window. Do not upload someone else’s private papers without permission.","privacy-note"),
+        consentLabel,status,scan,manual);
+      append(form);cleanup=()=>{active=false;photo.value="";consent.checked=false;};setState();return;
+    }
+    const form=el("div","","letter-form"),name=input();name.maxLength=100;name.placeholder="A recipe or family memory";
+    const body=el("textarea","","private-note-editor");body.rows=6;body.maxLength=6000;body.placeholder="Write or review the words here.";
+    const status=el("p",id?"Loading your letter…":"Write a letter. It is private unless you choose Share.","memory-status");status.setAttribute("role","status");
+    let existing:FamilyLetter|undefined,loaded=!id,busy=false,dirty=false,timer:number|undefined,requestId=crypto.randomUUID();
+    let lastRead=0;
+    const clearTimer=()=>{if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
+    const awaiting=()=>existing?.status==="pending"||existing?.status==="submitting";
+    function schedule(){
+      clearTimer();if(!current()||document.hidden||busy||dirty||!awaiting())return;
+      const wait=Math.max(3000,Math.min(15000,((existing?.poll_after??0)*1000-Date.now())+250));
+      timer=window.setTimeout(()=>{void poll();},wait);
+    }
+    const update=()=>{
+      const own=loaded&&(!existing||existing.mine);
+      name.readOnly=body.readOnly=!own||busy;name.disabled=body.disabled=busy&&!loaded;
+      save.disabled=share.disabled=!own||busy||!name.value.trim()||!body.value.trim();
+      save.hidden=share.hidden=!own;erase.hidden=!existing?.mine;erase.disabled=busy;
+      checkScan.hidden=!awaiting()||!existing?.mine;checkScan.disabled=busy;
+      if(existing?.shared){save.textContent="Make private";share.textContent="Save shared letter";}
+      else{save.textContent="Save privately";share.textContent="Share with family";}
+      schedule();
+    };
+    function show(entry:FamilyLetter){
+      existing=entry;loaded=true;dirty=false;name.value=entry.title;body.value=entry.body||"";
+      const messages:Record<string,string>={
+        submitting:"Scan submission pending. FREQ. will not submit the same request twice.",
+        pending:"Your photo is being read. You can leave and return to this private draft.",
+        review:"Scan ready. Review the words carefully; nothing is shared yet.",
+        partial:"Some content may be missing or shortened. Review and correct it before saving.",
+        empty:"No readable text found. You can write the letter manually.",
+        unknown:"Scan outcome unknown. It will not be submitted again automatically. Write manually or start a new scan if needed.",
+        unavailable:"Scan unavailable. You can write the letter manually.",
+        saved:entry.shared?"Shared text is visible to current members of this station.":"Private draft saved.",
+        shared:"Shared by "+entry.author+" with this private station."
+      };
+      status.textContent=messages[entry.status]||"Review this private letter.";if(!entry.mine)status.textContent=messages.shared;
+      update();
+    }
+    async function read(){
+      const target=existing?.id||id;if(!target||busy||!current())return;
+      busy=true;update();lastRead=Date.now();
+      try{const entry=await api("letters/"+target) as FamilyLetter;if(current())show(entry);}
+      catch(error){if(current()){loaded=false;name.value=body.value="";status.textContent=error instanceof Error&&error.message!=="Access denied"?error.message:"This letter is no longer available.";}}
+      finally{busy=false;if(current())update();}
+    }
+    async function poll(){
+      if(!current()||busy||!awaiting()||!existing?.mine||document.hidden)return;
+      if(dirty&&!confirm("Check the OCR result? This may replace your unsaved edits."))return;
+      busy=true;update();
+      try{const entry=await api("letters/"+existing.id+"/poll",{}) as FamilyLetter;if(current())show(entry);}
+      catch(error){if(current())status.textContent=error instanceof Error?error.message:"Scan temporarily unavailable. Check again later.";}
+      finally{busy=false;if(current())update();}
+    }
+    async function persist(shared:boolean){
+      if(!current()||busy||!loaded||!name.value.trim()||!body.value.trim())return;
+      if(shared&&!confirm("Share only the reviewed title and text with current members of "+s!.name+"? The original photo is not shared."))return;
+      if(!shared&&existing?.shared&&!confirm("Make this letter private again? Members may already have read or copied it."))return;
+      busy=true;update();
+      try{
+        const payload={title:name.value.trim(),body:body.value.trim(),shared};
+        const entry=await api(existing?"letters/"+existing.id+"/save":"stations/"+stationId+"/letters/manual",
+          existing?{...payload,version:existing.version}:{...payload,request_id:requestId}) as FamilyLetter;
+        if(!current())return;
+        familyLetterId=entry.id;show(entry);message(shared?"Letter shared":"Private letter saved","success");
+      }catch(error){if(current())status.textContent=error instanceof Error?error.message:"Couldn't save this letter.";}
+      finally{busy=false;if(current())update();}
+    }
+    const save=action("Save privately",()=>persist(false),Check,"secondary");
+    const share=action("Share with family",()=>persist(true),Send,"primary");
+    const checkScan=action("Check scan",()=>poll(),RefreshCw,"secondary");
+    const erase=action("Delete letter",async()=>{
+      if(!existing||busy||!confirm("Delete this letter and stop any pending scan? Previously submitted photos and viewed text cannot be recalled."))return;
+      busy=true;update();
+      try{await api("letters/"+existing.id,{version:existing.version},"DELETE");if(current()){familyLetterId=undefined;panel("Family letters",true);message("Letter deleted","success");}}
+      catch(error){if(current())status.textContent=error instanceof Error?error.message:"Couldn't delete this letter.";}
+      finally{busy=false;if(current())update();}
+    },Trash2,"secondary");
+    const controls=el("div","","memory-actions");controls.append(save,share);
+    const secondary=el("div","","memory-actions");secondary.append(checkScan,erase);
+    form.append(field("Letter title",name),field("Letter text",body),
+      el("p","Only the reviewed text may be shared. Private drafts and shared letters are never added to Memory Finder or broadcasts. Scanned originals are not stored in FREQ.","privacy-note"),status,controls,secondary);
+    append(form);
+    for(const control of [name,body])control.addEventListener("input",()=>{dirty=true;update();});
+    const visible=()=>{if(document.hidden)clearTimer();else if(current()){if(existing&&!existing.mine)void read();else schedule();}};
+    document.addEventListener("visibilitychange",visible);
+    cleanup=()=>{active=false;clearTimer();document.removeEventListener("visibilitychange",visible);name.value=body.value="";existing=undefined;};
+    panelStateRefresh=()=>{if(current()&&existing&&!existing.mine&&!busy&&Date.now()-lastRead>15000)void read();};
+    update();if(id)void read();return;
   }
   if(title==="Memory Finder"){
     const currentStation=s.id,epoch=sessionEpoch;
@@ -2138,7 +2305,7 @@ function clearAccount(){
   pauseActiveRecording();audio.pause();++mediaLoadGeneration;key="";loaded=false;mediaStatus="idle";pendingSeek=undefined;
   audio.onloadedmetadata=audio.onerror=null;URL.revokeObjectURL(audio.src);audio.removeAttribute("src");audio.load();
   lockedSignIn=false;finishClose(false);
-  privateNoteId=undefined;data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
+  privateNoteId=undefined;familyLetterId=undefined;familyLetterMode="manual";data={id:"",name:"",stations:[],replies:[]};clockAnchor=undefined;s=undefined;ep=undefined;sid="";eid="";owner=false;
   if(setupDone)render();
   root.dataset.captions="false";button("cc").setAttribute("aria-pressed","false");
   connection(false);

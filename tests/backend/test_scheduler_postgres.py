@@ -296,6 +296,9 @@ def test_private_realtime_routes_only_committed_opaque_user_refreshes(pg):
             db.execute("create table freq.private_notes(drop_id text primary key,note_text text);alter table freq.private_notes enable row level security;insert into freq.schema_migrations values(4,0)")
             db.execute(script);assert realtime_ready(q)
             clear();db.execute("insert into freq.private_notes values ('d','Private note not broadcast')");assert events()==[]
+            db.execute("create table freq.family_letters(id text primary key,body text);alter table freq.family_letters enable row level security;insert into freq.schema_migrations values(5,0)")
+            db.execute(script)
+            clear();db.execute("insert into freq.family_letters values ('l','Private letter not broadcast')");assert events()==[]
             db.execute("alter table freq.members disable trigger freq_refresh_members");assert not realtime_ready(q)
     finally:
         pg.execute("drop database "+dbname)
@@ -334,4 +337,44 @@ def test_private_notes_v4_migration_preserves_existing_private_data_and_fails_cl
             db.execute(script);assert db.execute("select note_text from freq.private_notes").fetchone()["note_text"]=="Author-only note"
             db.execute("delete from freq.drops where id='existing-recording'")
             assert not db.execute("select * from freq.private_notes").fetchall() and not db.execute("select * from freq.story_memory").fetchall()
+    finally:pg.execute("drop database "+database)
+
+
+def test_family_letters_v5_additive_migration_and_private_grants(pg):
+    import psycopg
+    from psycopg.rows import dict_row
+    from backend.server_security import verify_existing_freq_schema
+    from uuid import uuid4
+    database="freq_letters_"+uuid4().hex[:12];pg.execute("create database "+database)
+    try:
+        with psycopg.connect(host=pg.info.host,port=pg.info.port,user=pg.info.user,dbname=database,autocommit=True,row_factory=dict_row) as db:
+            db.execute("create schema freq")
+            expected={"profiles","stations","members","invites","drops","episodes","replies","garbage","schema_migrations","object_staging","upload_requests","service_status"}
+            for name in sorted(expected):
+                fields="version integer primary key, applied double precision" if name=="schema_migrations" else "id text primary key"
+                db.execute(f"create table freq.{name} ({fields});alter table freq.{name} enable row level security")
+            db.execute("revoke all on schema freq from public,anon,authenticated,service_role;revoke all on all tables in schema freq from public,anon,authenticated,service_role")
+            db.execute("insert into freq.schema_migrations values(1,0),(2,0);insert into freq.drops values('fictional-recording');insert into freq.stations values('fictional-station')")
+            db.execute((ROOT/"scripts/sql/memory-v3.sql").read_text())
+            db.execute((ROOT/"scripts/sql/private-notes-v4.sql").read_text())
+            db.execute("insert into freq.private_notes(drop_id,version,note_text) values('fictional-recording','v','Fictional note')")
+            script=(ROOT/"scripts/sql/family-letters-v5.sql").read_text()
+            db.execute("grant select on freq.private_notes to service_role")
+            with pytest.raises(psycopg.Error):db.execute(script)
+            db.execute("rollback;revoke select on freq.private_notes from service_role")
+            assert db.execute("select max(version) as v from freq.schema_migrations").fetchone()["v"]==4
+            db.execute(script);db.execute(script)
+            assert db.execute("select count(*) as n from freq.family_letters").fetchone()["n"]==0
+            assert db.execute("select note_text from freq.private_notes").fetchone()["note_text"]=="Fictional note"
+            def q(query,**args):return db.execute(query.replace(":role","%(role)s"),args or None).fetchall()
+            current=expected|{"story_memory","private_notes","family_letters"}
+            verify_existing_freq_schema(q,current,5)
+            db.execute("grant select on freq.family_letters to service_role")
+            with pytest.raises(RuntimeError):verify_existing_freq_schema(q,current,5)
+            with pytest.raises(psycopg.Error):db.execute(script)
+            db.execute("rollback;revoke select on freq.family_letters from service_role")
+            db.execute("insert into freq.family_letters(id,station,author,version,title,scan_status,created) values('l','fictional-station','a','v','Fictional letter','saved',0)")
+            db.execute(script);assert db.execute("select title from freq.family_letters").fetchone()["title"]=="Fictional letter"
+            db.execute("delete from freq.stations where id='fictional-station'")
+            assert not db.execute("select * from freq.family_letters").fetchall()
     finally:pg.execute("drop database "+database)

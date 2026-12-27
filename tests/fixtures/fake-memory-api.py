@@ -14,7 +14,7 @@ if (os.getenv("FREQ_MOCK_MEMORY")!="1" or os.getenv("SARVAM_API_KEY")!="fixture-
 sys.path.insert(0,str(root))
 import httpx
 import uvicorn
-from backend import api, memory, dictate
+from backend import api, memory, dictate, document_ai
 
 unit=[1.0]+[0.0]*767
 
@@ -49,4 +49,30 @@ def fake_dictate(url,**kw):
     print("fake-dictate: one bounded clip",flush=True)
     return httpx.Response(200,json={"model":dictate.MODEL,"text":"A polished fictional garden note.","transcript":"um, a fictional garden note","degraded":None})
 dictate._post=fake_dictate
+# Offline Document AI Parse/status/results fixture; never use real transport.
+from uuid import uuid4
+document_jobs={}
+def fake_document(method,path,**kw):
+    assert os.getenv("FREQ_MOCK_DOCUMENT")=="1"
+    if method=="POST":
+        assert path=="/parse" and len(kw["headers"]["Idempotency-Key"])==64
+        assert kw["data"]=={"language":"en-IN","content_type":"handwritten","model":"sarvam-vision-v1","output_format":"json"}
+        name,data,mime=kw["files"]["file"]
+        assert name=="family-letter.jpg" and mime=="image/jpeg" and document_ai.image_header(data)=="mjpeg"
+        job=str(uuid4());document_jobs[job]=0
+        print("fake-document: parse",flush=True)
+        return 201,{"job_id":job,"status":"pending"},None
+    job,kind=path.strip("/").split("/")
+    assert method=="GET" and job in document_jobs
+    if kind=="status":
+        document_jobs[job]+=1
+        print("fake-document: status",flush=True)
+        return 200,{"job_id":job,"pipeline":"digitise","status":"running" if document_jobs[job]==1 else "completed"},"3"
+    assert kind=="results" and document_jobs[job]>=2 and kw["params"]=={"format":"json"}
+    print("fake-document: results",flush=True)
+    return 200,{"job_id":job,"type":"digitise","status":"completed","documents":[{"page_count":1,"pages":[{"page_num":1,"blocks":[
+        {"text":"Fictional family recipe","layout_tag":"section-title","reading_order":1},
+        {"text":"Add fresh herbs and stir slowly.","layout_tag":"paragraph","reading_order":2}
+    ]}]}]},None
+document_ai._transport=fake_document
 uvicorn.run(api.app,host="127.0.0.1",port=4187,access_log=False,proxy_headers=False)

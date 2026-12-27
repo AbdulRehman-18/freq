@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse
 
 MAX_AUDIO_BYTES = 8_000_000
 MAX_AUDIO_BODY = MAX_AUDIO_BYTES + 256_000
+MAX_DOCUMENT_BODY = 4_000_000 + 128_000
 MAX_CONTROL_BODY = 128_000
 MAX_STORAGE_BYTES = 24_000_000
 STORAGE_MIME_TYPES = frozenset((
@@ -85,6 +86,16 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
         if (grants[0]["exposed"] or policies or {r["column_name"] for r in columns}!={"drop_id","version","note_text","generation","generation_until"}
                 or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)):
             raise RuntimeError("Unexpected private note schema or direct access; review before deployment")
+
+
+    if "family_letters" in expected_tables:
+        grants=q("select has_table_privilege('service_role','freq.family_letters','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as exposed")
+        policies=q("select policyname from pg_catalog.pg_policies where schemaname='freq' and tablename='family_letters'")
+        columns=q("select column_name from information_schema.columns where table_schema='freq' and table_name='family_letters'")
+        constraints=q("select contype,confdeltype from pg_catalog.pg_constraint where conrelid='freq.family_letters'::regclass and (contype='p' or (contype='f' and confrelid='freq.stations'::regclass))")
+        if (grants[0]["exposed"] or policies or {r["column_name"] for r in columns}!={"id","station","author","version","title","body","shared","scan_status","job_id","operation","poll_after","poll_count","created"}
+                or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)):
+            raise RuntimeError("Unexpected family letter schema or direct access; review before deployment")
 
 
 def realtime_ready(q):
@@ -308,7 +319,9 @@ class RequestGuard:
             path.startswith("/stations/") and path.endswith("/drops")
             or path.startswith("/segments/") and path.endswith("/replies")
         )
-        limit = MAX_AUDIO_BODY if is_upload else MAX_CONTROL_BODY
+        is_document = method == "POST" and path.startswith("/stations/") and path.endswith("/letters/scan")
+        is_upload = is_upload or is_document
+        limit = MAX_DOCUMENT_BODY if is_document else MAX_AUDIO_BODY if is_upload else MAX_CONTROL_BODY
         length = headers.get("content-length")
         if length is not None:
             try:
@@ -323,7 +336,7 @@ class RequestGuard:
         if is_upload:
             acquired = self.uploads.acquire(blocking=False)
             if not acquired:
-                return await reject(429, "Audio uploads are busy. Please retry.")
+                return await reject(429, "Uploads are busy. Please retry.")
         try:
             chunks, size = [], 0
             while True:
