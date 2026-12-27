@@ -10,7 +10,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 config = dict(os.environ)
-for name in ("HOSTED","DATABASE_URL","SUPABASE_URL","SUPABASE_SERVICE_KEY","SUPABASE_ANON_KEY","PUBLIC_ORIGIN","SARVAM_API_KEY"):
+for name in ("HOSTED","DATABASE_URL","SUPABASE_URL","SUPABASE_SERVICE_KEY","SUPABASE_ANON_KEY","PUBLIC_ORIGIN","SARVAM_API_KEY","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES"):
     config.pop(name, None)
 config["DATA_DIR"]=str(root/".data")
 config["DIST_DIR"]=str(root/"dist")
@@ -45,7 +45,7 @@ signal.signal(signal.SIGINT,stop)
 try:
     # Both children share only the local SQLite DB; no hosted stack.
     children.append(subprocess.Popen([sys.executable,"-m","backend.worker"],env=config))
-    children.append(subprocess.Popen([sys.executable,"-m","uvicorn","backend.api:app","--host","127.0.0.1","--port","8000","--no-access-log","--no-proxy-headers","--limit-concurrency","25"],env=config))
+    children.append(subprocess.Popen([sys.executable,"-m","uvicorn","backend.api:app","--host","127.0.0.1","--port","8000","--no-access-log","--no-proxy-headers","--limit-concurrency","25","--ws-max-size","131072","--ws-max-queue","4"],env=config))
     print("LOCAL_WORKER_PID",children[0].pid,"LOCAL_API_PID",children[1].pid,flush=True)
     result=children[1].wait()
 finally:

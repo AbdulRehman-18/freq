@@ -51,9 +51,9 @@ def test_hosted_settings_never_fallback_or_inherit_old_key():
             launcher.settings(RENDER, bad)
 
 
-def test_realtime_csp_allows_only_the_configured_secure_project_socket():
+def test_realtime_csp_allows_only_the_configured_secure_project_and_same_origin_socket():
     hosted=hosted_config(launcher.settings(RENDER,FAKE))
-    assert RequestGuard(None,hosted).headers["content-security-policy"].split("connect-src ")[1].split(";")[0] == f"'self' https://{REF}.supabase.co wss://{REF}.supabase.co"
+    assert RequestGuard(None,hosted).headers["content-security-policy"].split("connect-src ")[1].split(";")[0] == f"'self' https://{REF}.supabase.co wss://{REF}.supabase.co wss://freq-fixture.onrender.com"
     assert RequestGuard(None).headers["content-security-policy"].split("connect-src ")[1].split(";")[0] == "'self'"
 
 
@@ -142,3 +142,12 @@ def test_supervisor_stops_sibling_on_exit(tmp_path):
     pid = int(pidfile.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_voice_coach_config_is_optional_runtime_secret_only():
+    vars={"FREQ_VOICE_COACH_ENABLED":"1","SARVAM_VOICE_API_KEY":"fixture-only-not-real","SARVAM_VOICE_ORG_ID":"fixture-org",
+          "SARVAM_VOICE_WORKSPACE_ID":"fixture-workspace","SARVAM_VOICE_APP_ID":"fixture-app",
+          "SARVAM_VOICE_VERSION":"7","FREQ_VOICE_COACH_LANGUAGES":"en-IN,kn-IN"}
+    assert not (vars.keys() & launcher.settings({**RENDER,**vars},FAKE).keys())
+    configured=launcher.settings(RENDER,FAKE+"\n"+"\n".join(k+"="+v for k,v in vars.items()))
+    assert all(configured[k]==v for k,v in vars.items())

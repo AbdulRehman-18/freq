@@ -13,6 +13,7 @@ backend/*
 !backend/dictate.py
 !backend/document_ai.py
 !backend/dubbing.py
+!backend/voice_coach.py
 !shared/
 shared/*
 !shared/languages.json
@@ -36,6 +37,7 @@ radio/assets/*
 !radio/assets/*.woff2
 !radio/assets/*-license.txt
 !radio/assets/freq-app-icon.svg
+!radio/assets/voice-coach-worklet.js
 
 # The three separately illustrated fictional voices only (no device imagery).
 !radio/assets/avatars/

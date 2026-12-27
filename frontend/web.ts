@@ -1,3 +1,4 @@
+import {VoiceCoach} from "./voice-coach";
 import {
   Radio,
   CassetteTape,
@@ -113,6 +114,9 @@ function date(day: string) {
 let auth: SupabaseClient | undefined;
 let aiConfigured:boolean|undefined;
 let realtimeConfigured=false;
+let coachLanguages:string[]=[];
+let coachFixture=false;
+let stopActiveCoach:(()=>void)|undefined;
 class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -384,6 +388,7 @@ function animatePanel(from:Keyframe,to:Keyframe,ms:number,done?:()=>void){
 }
 function close(immediate=false){
   if(lockedSignIn)return;
+  stopActiveCoach?.();
   if(immediate||!dialog.open||reducedMotion()){finishClose(!immediate);return;}
   if(closing)return;
   const c=getComputedStyle(dialog),from={transform:c.transform,opacity:c.opacity};
@@ -1833,6 +1838,63 @@ function panel(title: string, back=false) {
       });
     }
   }
+  if(title==="Story coach"){
+    const station=s?.id,epoch=sessionEpoch;
+    if(!station){panel("Stations");return;}
+    let active=true,session:VoiceCoach|undefined,timer:number|undefined;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===station&&dialog.dataset.sheet===title&&!closing;
+    audio.pause();dialFoley.silence();
+    say("Find the words for your next family voice drop. Talk with a voice coach first, then record your own story separately.");
+    if(coachFixture)append(el("p","Offline synthetic test fixture · no live Sarvam conversation.","privacy-note"));
+    const available=coachLanguages.filter(isLanguage);
+    if(!available.length){append(el("p","The optional Sarvam Story coach isn't configured here. Your normal recorder is always available.","memory-status"),action("Record normally",()=>panel("Record",true),Mic,"primary"));return;}
+    const form=el("div","","letter-form"),setup=el("div","","coach-setup"),lang=el("select"),consent=el("input");
+    consent.type="checkbox";for(const code of available)lang.add(new Option(languageName(code),code));
+    if(s?.lang&&available.includes(s.lang))lang.value=s.lang;
+    const consentField=field("I agree to send my live microphone audio to Sarvam Voice Agents for this session.",consent);consentField.className="opt";
+    const indicator=el("div","","coach-indicator");indicator.dataset.coachState="idle";
+    const symbol=el("span","", "coach-signal");symbol.append(icon(Mic,27));const countdown=el("strong","1:00");
+    indicator.append(symbol,countdown);
+    const status=el("p","Ready when you are.","memory-status");status.setAttribute("role","status");
+    const prompt=el("p","","coach-prompt");prompt.hidden=true;
+    const activeLanguage=el("p","","privacy-note");activeLanguage.hidden=true;
+    const update=()=>{start.disabled=!current()||!!session||!consent.checked;start.hidden=!!session;setup.hidden=!!session;activeLanguage.hidden=!session;lang.disabled=consent.disabled=!!session;stop.hidden=!session;normal.hidden=!!session;};
+    const clear=()=>{if(timer!==undefined)window.clearInterval(timer);timer=undefined;};
+    function end(note="Session ended. Record your story whenever you're ready."){
+      clear();const existing=session;session=undefined;
+      if(stopActiveCoach===interrupt)stopActiveCoach=undefined;
+      existing?.stop();if(!current())return;
+      consent.checked=false;indicator.dataset.coachState="idle";countdown.textContent="1:00";prompt.hidden=true;prompt.textContent="";status.textContent=note;update();
+    }
+    function interrupt(){end("Session ended. Microphone is off. Start again explicitly or record normally.");}
+    const start=action("Start story coach",async()=>{
+      if(!current()||session||!consent.checked||document.hidden)return;
+      const selected=lang.value,id=crypto.randomUUID();let begin:number|undefined;
+      activeLanguage.textContent=languageName(selected)+" · FREQ does not save this practice session.";countdown.textContent="—:—";
+      const running=new VoiceCoach(state=>{
+        if(!current()||session!==running)return;
+        if(state==="error"||state==="ended"){end(state==="error"?"Live coach unavailable or interrupted. No automatic retry; record normally or start again.":"Session ended. Microphone is off. Record your story whenever you're ready.");return;}
+        status.textContent=state==="listening"?"Listening · microphone on":state==="speaking"?"Coach speaking · microphone on":"Connecting to Sarvam…";
+        indicator.dataset.coachState=state;
+      },text=>{if(current()&&session===running){prompt.textContent=text;prompt.hidden=!text;}});
+      session=running;stopActiveCoach=interrupt;status.textContent="Waiting for microphone permission…";indicator.dataset.coachState="connecting";
+      timer=window.setInterval(()=>{if(begin!==undefined)countdown.textContent=clock(Math.max(0,60-(performance.now()-begin)/1000));},250);update();
+      await running.start(async()=>{
+        if(!current()||session!==running)throw new Error("Session ended");
+        status.textContent="Connecting to Sarvam…";begin=performance.now();
+        return api("voice-coach/session",{station,language:selected,consent:true,request_id:id});
+      });
+    },Mic,"primary");
+    const stop=action("End session",()=>end(),undefined,"primary");
+    const normal=action("Record normally",()=>panel("Record",true),Mic,"secondary");
+    consent.addEventListener("change",update);
+    setup.append(field("Coaching language",lang),el("p","Up to one minute. Sarvam may store call audio and transcripts under its workspace retention policy; FREQ does not save or share this practice conversation. Do not include passwords or other people's private information. Current listed price ₹3.50/minute excluding GST, using server credits. Microphone only after Start.","privacy-note"),consentField);
+    form.append(setup,activeLanguage,indicator,status,prompt,start,stop,normal);
+    append(form);update();
+    const offline=()=>interrupt();window.addEventListener("offline",offline);
+    cleanup=()=>{active=false;clear();session?.stop();session=undefined;if(stopActiveCoach===interrupt)stopActiveCoach=undefined;window.removeEventListener("offline",offline);};
+    return;
+  }
   if (title === "Record" || title === "Reply") {
     audio.pause();
     const p = title === "Reply" ? current() : undefined;
@@ -1940,6 +2002,7 @@ function recorder(p: Part | undefined, offset: number) {
       faceplate("ready", el("div", "0:00", "record-clock"), action("Start recording", start, Mic, "mechanical-key")),
       el("p", "Ready when you are.", "record-status"));
     if (p) area.append(el("p", "Only you and " + p.name + " can access this reply. It is not processed by AI.", "privacy-note"));
+    else area.append(action("Story coach",()=>panel("Story coach"),AudioLines,"secondary"));
   }
   async function start() {
     if(!active||requesting||document.hidden)return;
@@ -2457,7 +2520,7 @@ audio.addEventListener("timeupdate",()=>persistResume());
 audio.addEventListener("pause",()=>persistResume(true));
 function onBackground(){
   ++mediaInterruptionEpoch;
-  persistResume(true);pauseActiveRecording();audio.pause();
+  persistResume(true);pauseActiveRecording();stopActiveCoach?.();audio.pause();
   for(const a of dialog.querySelectorAll("audio"))a.pause();
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden){onBackground();stopUpdates();}else resumeUpdates(true);});
@@ -2628,6 +2691,8 @@ async function init(){
     auth=undefined;
     aiConfigured=typeof config.ai_configured==="boolean"?config.ai_configured:undefined;
     realtimeConfigured=config.realtime_configured===true;
+    coachLanguages=Array.isArray(config.voice_coach_languages)?config.voice_coach_languages.filter((code:unknown)=>typeof code==="string"&&isLanguage(code)):[];
+    coachFixture=config.voice_coach_fixture===true;
     const local=["127.0.0.1","localhost","[::1]","::1"].includes(location.hostname)&&location.protocol==="http:";
     const mode=config.mode??(config.url?"hosted":local&&!config.key?"demo":undefined);
     if(mode==="hosted"){

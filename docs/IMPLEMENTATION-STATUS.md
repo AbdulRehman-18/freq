@@ -16,6 +16,7 @@
 | Private notes | Author-only editable notes, explicit one-request Dictate clip consent, unsaved reviewed drafts, manual fallback and deletion/revocation. | Actual multipart adapter tested with intercepted transport; live Dictate and hosted v4 remain unverified. |
 | Family letters | Consent-based one-photo Parse, asynchronous private OCR draft, edit and optional text-only sharing with current members. Manual entry, revoke/delete. | Actual local image normalization and intercepted asynchronous provider contract; no live Document AI or hosted v5 yet. |
 | Localized recordings | Explicit single own-speaker 1–15s, one target, no cloning, preset-voice audio and VTT, durable bounded jobs, private review and optional sharing. | Local intercepted provider contract and v6 migration; no live dubbing request, hosted v6 deployment or physical playback. |
+| Story coach | Opt-in one-minute guided voice rehearsal through official SDK and bounded private server relay; normal recording unchanged, no FREQ practice media persistence. | Offline mock upstream/browser verification; requires approved committed provider agent, entitlement, credentials and actual HTTPS device test. |
 | Worker | Deterministic daily queue, bounded episode batch, attempts+revision fences and retry limit; optional consent-gated Sarvam; offline original voices remain playable. | Live fictional-provider smoke, real scheduling/worker failover, background provider data retention and deletion policy. |
 
 ## Why not a separate 3D/rendering library?
@@ -145,3 +146,8 @@ Each row used the actual local FREQ API to upload a 2.81–3.34 second fictional
 ## Phase 6E localized recordings
 
 Commit-ready local source and static v6 release. Validation: 55 backend tests, 8 unit checks, TypeScript, 32 ordinary and 5 guarded provider browser scenarios. Exact new bundle radio.4034eb5dde0e.js; no live Content Studio or hosted v6 mutation. Complete an approved v5→v6 migration (or ordered earlier versions), matching deployment and separately authorized synthetic provider proof before claiming live operation. See [Phase 6E design](system-design.md#phase-6e-localized-recordings-checkpoint).
+
+
+## Phase 6F optional Story coach
+
+Commit-ready schema-v6 release. Validation: 61 backend, 8 unit checks, TypeScript, 33 ordinary and 7 guarded provider-browser scenarios. Final radio.1b22c1f89fda.js. Story coach is disabled without a separately approved dedicated Sarvam agent profile, server runtime settings and entitlement; no real conversation/charge or hosted deployment was performed. Actual Chromium SDK/PCM/playback/teardown verified using synthetic upstream. [Deployment gate](RENDER.md#phase-6f-optional-story-coach).

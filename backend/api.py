@@ -15,13 +15,13 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import memory, dictate, document_ai, dubbing
+from . import memory, dictate, document_ai, dubbing, voice_coach
 from .server_security import (
     MAX_AUDIO_BYTES, MAX_STORAGE_BYTES, RequestGuard, bearer, hosted_config, valid_private_bucket,
     is_demo_token, storage_headers, low_resource_profile, verify_existing_freq_schema, scheduler_signature_valid, realtime_ready,
@@ -1752,6 +1752,77 @@ def media(key: str, u=User):
     return Response(data, media_type="audio/mpeg")
 
 
+# Voice Agents is an opt-in live coaching session, not a recorded drop.
+# Durable daily grant limits share the immutable request ledger; no schema bump.
+class CoachRequest(BaseModel):
+    request_id: UUID
+    station: str = Field(max_length=64)
+    language: str = Field(max_length=16)
+    consent: StrictBool
+
+
+def coach_authorized(p):
+    try:
+        with transaction(write=False) as q:member(q,p.station,p.actor)
+        return True
+    except (HTTPException,SQLAlchemyError):
+        return False
+
+
+@app.post("/voice-coach/session")
+def begin_coach(data:CoachRequest,u=User):
+    check(data.consent is True,"Explicit permission to stream to Sarvam Voice Agents is required",422)
+    cfg=voice_coach.profile()
+    check(cfg,"Story coach is not configured. You can record normally.",409)
+    check(data.language in cfg.languages,"Choose an available coaching language",422)
+    with transaction(write=False) as q:member(q,data.station,u)
+    permit=voice_coach.gate.issue(u,data.station,data.language)
+    check(permit,"Story coach is busy. Please try later.",429)
+    key=digest("voice-coach:"+u+str(data.request_id))
+    kind="voice_coach_"+datetime.now(timezone.utc).date().isoformat()
+    try:
+        with transaction() as q:
+            if hosted:q("select pg_advisory_xact_lock(8142301)")
+            lock_station(q,data.station);member(q,data.station,u)
+            check(not q("select id from upload_requests where id=:k",k=key),"This session request was already used. Start a new session explicitly.",409)
+            counts=q("select count(*) as total,sum(case when actor=:u then 1 else 0 end) as own from upload_requests where kind=:kind",u=u,kind=kind)[0]
+            check(counts["total"]<voice_coach.GLOBAL_DAILY and (counts["own"] or 0)<voice_coach.ACTOR_DAILY,"Daily story coach limit reached. Record normally.",429)
+            q("insert into upload_requests values (:k,:u,:kind,:s)",k=key,u=u,kind=kind,s=data.station)
+        return {"grant":voice_coach.gate.token(permit,"issued"),"seconds":voice_coach.SECONDS}
+    except BaseException:
+        voice_coach.gate.release(permit);raise
+
+
+@app.get("/voice-coach/sdk/orgs/freq/workspaces/freq/apps/freq/url")
+def coach_sdk_url(request: Request):
+    # The SDK's local URL exchange carries an opaque FREQ grant, never an API key.
+    check(voice_coach.profile() and request.query_params.get("interaction_type")=="call" and request.query_params.get("version")=="1")
+    permit=voice_coach.gate.exchange(request.headers.get("x-freq-coach"))
+    check(permit)
+    if not coach_authorized(permit):
+        voice_coach.gate.release(permit);raise HTTPException(403,"Access denied")
+    origin=hosted.origin if hosted else "http://"+request.headers["host"]
+    scheme="wss://" if hosted else "ws://"
+    return {"url":scheme+origin.split("://",1)[1]+"/voice-coach/socket","reference_id":voice_coach.gate.token(permit,"socket")}
+
+
+@app.websocket("/voice-coach/socket")
+async def coach_socket(ws:WebSocket):
+    if not voice_coach.allowed_origin(ws.headers.get("host","").lower(),ws.headers.get("origin"),ws.client.host if ws.client else "",hosted):
+        await ws.close(code=1008);return
+    cfg=voice_coach.profile()
+    if not cfg:
+        await ws.close(code=1008);return
+    protocol=ws.headers.get("sec-websocket-protocol","")
+    if not protocol.startswith("freq-coach."):
+        await ws.close(code=1008);return
+    permit=voice_coach.gate.claim(protocol.removeprefix("freq-coach."))
+    if not permit or permit.lang not in cfg.languages:
+        if permit:voice_coach.gate.release(permit)
+        await ws.close(code=1008);return
+    await voice_coach.relay(ws,permit,cfg,coach_authorized,protocol)
+
+
 @app.get("/config")
 def config():
     live=False
@@ -1760,7 +1831,8 @@ def config():
             with transaction(write=False) as q:live=realtime_ready(q)
         except (SQLAlchemyError,KeyError,TypeError,IndexError,ValueError):
             live=False
-    return {"mode":"hosted" if hosted else "demo","url":url,"key":public_key,"ai_configured":bool(os.getenv("SARVAM_API_KEY")),"realtime_configured":live}
+    coach=voice_coach.profile()
+    return {"mode":"hosted" if hosted else "demo","url":url,"key":public_key,"ai_configured":bool(os.getenv("SARVAM_API_KEY")),"realtime_configured":live,"voice_coach_languages":list(coach.languages) if coach else [],"voice_coach_fixture":voice_coach.FIXTURE_MODE}
 
 
 dist = Path(os.getenv("DIST_DIR", str(PROJECT_ROOT / "dist")))

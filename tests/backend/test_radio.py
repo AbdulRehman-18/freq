@@ -6,7 +6,7 @@ from uuid import uuid4
 # Never run integration tests against hosted services.
 temp = TemporaryDirectory()
 os.environ["DATA_DIR"] = temp.name
-for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY", "PUBLIC_ORIGIN", "SARVAM_API_KEY", "FREQ_SCHEDULER_SECRET"]:
+for key in ["HOSTED", "DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_ANON_KEY", "PUBLIC_ORIGIN", "SARVAM_API_KEY", "FREQ_SCHEDULER_SECRET","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES"]:
     os.environ.pop(key, None)
 from fastapi.testclient import TestClient
 
@@ -202,7 +202,7 @@ def test_configuration_and_request_boundary():
     assert storage_headers("sb_secret_dummy") == {"apikey":"sb_secret_dummy"}
     assert storage_headers("old.jwt.key")["Authorization"] == "Bearer old.jwt.key"
     c = account()
-    assert c.get("/config").json() == {"mode":"demo","url":"","key":"","ai_configured":False,"realtime_configured":False}
+    assert c.get("/config").json() == {"mode":"demo","url":"","key":"","ai_configured":False,"realtime_configured":False,"voice_coach_languages":[],"voice_coach_fixture":False}
     assert c.get("/state",headers={"host":"evil.invalid"}).status_code == 403
     assert c.post("/profile",headers={"Origin":"https://evil.invalid"},data={"name":"A"}).status_code == 403
     assert c.post("/profile",headers={"x-freq":""},data={"name":"A"}).status_code == 403
@@ -316,7 +316,7 @@ def test_hosted_auth_and_private_storage_contract(monkeypatch):
     state=c.get("/state").json()
     assert state["id"]==identity and state["stations"]==[]
     assert observed[-1][1]=={"apikey":"sb_publishable_dummy","Authorization":"Bearer allowed-jwt"}
-    assert c.get("/config").json()=={"mode":"hosted","url":"https://example.invalid","key":"sb_publishable_dummy","ai_configured":False,"realtime_configured":False}
+    assert c.get("/config").json()=={"mode":"hosted","url":"https://example.invalid","key":"sb_publishable_dummy","ai_configured":False,"realtime_configured":False,"voice_coach_languages":[],"voice_coach_fixture":False}
     api.verify_private_bucket()
     identifier=uuid4().hex
     api.obj(identifier,"POST",b"fixture")
@@ -1383,3 +1383,172 @@ def test_content_studio_transport_no_auth_for_signed_media(monkeypatch):
     assert dubbing.upload("dub_ab123456",dubbing.BASE+"/uploads/dub_ab123456?sig=fixture",fiction_wav())=="uploaded"
     assert dubbing._transport("GET",dubbing.BASE+"/jobs/dub_ab123456/live-status",limit=1)==(0,b"")
     assert hits==["GET","PUT","GET"]
+
+
+def configure_coach(monkeypatch):
+    from backend import voice_coach
+    monkeypatch.setattr(voice_coach,"gate",voice_coach.Gate())
+    for key,value in {"FREQ_VOICE_COACH_ENABLED":"1","SARVAM_VOICE_ORG_ID":"fixture-org","SARVAM_VOICE_WORKSPACE_ID":"fixture-workspace",
+                      "SARVAM_VOICE_APP_ID":"fixture-app","SARVAM_VOICE_VERSION":"7","SARVAM_VOICE_API_KEY":"fixture-only-not-real",
+                      "FREQ_VOICE_COACH_LANGUAGES":"en-IN,kn-IN"}.items():monkeypatch.setenv(key,value)
+    return voice_coach
+
+
+def test_voice_coach_disabled_consent_membership_budget_and_single_use(monkeypatch):
+    from backend import voice_coach
+    from starlette.websockets import WebSocketDisconnect
+    import pytest
+    host,listener,outside=[account() for _ in range(3)]
+    s=station(host);join(host,s,listener)
+    body={"station":s,"language":"kn-IN","consent":True,"request_id":uuid4().hex}
+    monkeypatch.delenv("FREQ_VOICE_COACH_ENABLED",raising=False)
+    assert host.get("/config").json()["voice_coach_languages"]==[]
+    assert host.post("/voice-coach/session",json=body).status_code==409
+    vc=configure_coach(monkeypatch)
+    assert host.get("/config").json()["voice_coach_languages"]==["en-IN","kn-IN"]
+    assert "fixture-only-not-real" not in host.get("/config").text
+    assert outside.post("/voice-coach/session",json=body).status_code==403
+    assert listener.post("/voice-coach/session",json={**body,"consent":False}).status_code==422
+    assert listener.post("/voice-coach/session",json={**body,"consent":"true"}).status_code==422
+    assert listener.post("/voice-coach/session",json={**body,"language":"hi-IN"}).status_code==422
+    r=listener.post("/voice-coach/session",json=body);assert r.is_success,r.text
+    g=r.json()["grant"];assert len(g)==97 and r.json()["seconds"]==60
+    assert host.post("/voice-coach/session",json={**body,"request_id":uuid4().hex}).status_code==429
+    path="/voice-coach/sdk/orgs/freq/workspaces/freq/apps/freq/url?interaction_type=call&version=1"
+    assert listener.get(path,headers={"X-Freq-Coach":"invalid"}).status_code==403
+    x=listener.get(path,headers={"X-Freq-Coach":g});assert x.is_success,x.text
+    assert x.json()["url"]=="ws://testserver/voice-coach/socket" and "apps.sarvam.ai" not in x.text
+    assert listener.get(path,headers={"X-Freq-Coach":g}).status_code==403
+    sock=x.json()["url"].split("testserver",1)[1];protocol=["freq-coach."+x.json()["reference_id"]]
+    with pytest.raises(WebSocketDisconnect):
+        with listener.websocket_connect(sock,subprotocols=protocol,headers={"origin":"https://evil.test"}):pass
+    # Membership removal after grant exchange prevents the upstream connection.
+    assert host.delete(f"/stations/{s}/members/"+listener.get("/state").json()["id"]).is_success
+    async def never(*a,**kw):raise AssertionError("Provider must not be called")
+    monkeypatch.setattr(vc,"fetch_signed",never)
+    with pytest.raises(WebSocketDisconnect):
+        with listener.websocket_connect(sock,subprotocols=protocol,headers={"origin":"http://testserver"}):pass
+    assert vc.gate.current is None
+    monkeypatch.setattr(vc,"ACTOR_DAILY",1)
+    host_payload={**body,"request_id":uuid4().hex}
+    assert host.post("/voice-coach/session",json=host_payload).is_success
+    vc.gate.release(vc.gate.current)
+    assert host.post("/voice-coach/session",json=host_payload).status_code==409
+    assert host.post("/voice-coach/session",json={**body,"request_id":uuid4().hex}).status_code==429
+    monkeypatch.setattr(vc,"ACTOR_DAILY",99);monkeypatch.setattr(vc,"GLOBAL_DAILY",0)
+    assert host.post("/voice-coach/session",json={**body,"request_id":uuid4().hex}).status_code==429
+
+
+def test_voice_coach_fixed_relay_actual_frames_and_no_reconnect(monkeypatch):
+    import asyncio,json,base64
+    from contextlib import asynccontextmanager
+    from starlette.websockets import WebSocketDisconnect
+    import pytest
+    vc=configure_coach(monkeypatch);host=account();s=station(host)
+    r=host.post("/voice-coach/session",json={"station":s,"language":"kn-IN","consent":True,"request_id":uuid4().hex})
+    assert r.is_success,r.text
+    path="/voice-coach/sdk/orgs/freq/workspaces/freq/apps/freq/url?interaction_type=call&version=1"
+    exchange=host.get(path,headers={"X-Freq-Coach":r.json()["grant"]}).json();sock=exchange["url"].split("testserver",1)[1];protocol=["freq-coach."+exchange["reference_id"]]
+    sent=[];events=[];calls=[]
+    class Provider:
+        async def send(self,raw):
+            m=json.loads(raw);sent.append(m)
+            if m["type"]=="client.action.interaction_start":
+                await self.queue.put(json.dumps({"type":"server.action.interaction_connected","interaction_id":"secret-provider-id","reference_id":"private-provider-ref"}))
+                await self.queue.put(json.dumps({"type":"server.event.transcription","role":"user","content":"private user words"}))
+                await self.queue.put(json.dumps({"type":"server.event.tool_call","content":"tool data"}))
+                await self.queue.put(json.dumps({"type":"server.event.transcription","role":"bot","content":"A fictional story prompt"}))
+            elif m["type"]=="client.media.audio_chunk":
+                await self.queue.put(json.dumps({"type":"server.media.audio_chunk","audio_base64":base64.b64encode(b"\0"*640).decode(),"status":"pending","format":"audio/wav","sample_rate":16000}))
+        async def recv(self):return await self.queue.get()
+    async def signed(cfg,nonce):
+        assert cfg.version==7 and cfg.app=="fixture-app"
+        calls.append(nonce);return vc.signed_url("wss://apps.sarvam.ai/api/app-runtime/fixture?sig=mock",nonce)
+    @asynccontextmanager
+    async def upstream(url):
+        assert url.startswith("wss://apps.sarvam.ai/api/app-runtime/fixture?sig=mock") and "user_identifier=freq-" in url
+        p=Provider();p.queue=asyncio.Queue()
+        try:yield p
+        finally:events.append("closed")
+    monkeypatch.setattr(vc,"fetch_signed",signed);monkeypatch.setattr(vc,"upstream",upstream)
+    with host.websocket_connect(sock,subprotocols=protocol,headers={"origin":"http://testserver"}) as ws:
+        ws.send_json({"type":"client.action.interaction_start","origin":"client","initial_bot_message":"untrusted override","agent_variables":{"private":"ignored"}})
+        conn=ws.receive_json();assert conn["interaction_id"]=="freq"
+        prompt=ws.receive_json();assert prompt["content"]=="A fictional story prompt" and prompt["role"]=="bot"
+        ws.send_json({"type":"client.media.audio_chunk","origin":"client","audio_base64":base64.b64encode(b"\0"*640).decode(),"format":"audio/wav","sample_rate":16000})
+        assert ws.receive_json()["type"]=="server.media.audio_chunk"
+        ws.send_json({"type":"client.action.state_transition","origin":"client","state":"unsafe"})
+        with pytest.raises(WebSocketDisconnect):ws.receive_json()
+    assert sent[0]["initial_language_name"]=="Kannada" and "agent_variables" not in sent[0] and "initial_bot_message" not in sent[0]
+    assert [m["type"] for m in sent]==["client.action.interaction_start","client.media.audio_chunk"]
+    assert events==["closed"] and len(calls)==1 and vc.gate.current is None
+    with pytest.raises(WebSocketDisconnect):
+        with host.websocket_connect(sock,subprotocols=protocol,headers={"origin":"http://testserver"}):pass
+
+
+def test_voice_coach_expiry_redirect_and_frame_limits(monkeypatch):
+    from backend import voice_coach as vc
+    from urllib.parse import urlsplit
+    local=vc.Gate();p=local.issue("a","s","en-IN");token=local.token(p,"issued")
+    p.expires=0;assert local.exchange(token) is None
+    new=local.issue("a","s","en-IN");assert new is not p and local.exchange(token) is None
+    valid="wss://apps.sarvam.ai/api/app-runtime/fixture?sig=mock"
+    assert urlsplit(vc.signed_url(valid,"x")).hostname=="apps.sarvam.ai"
+    for bad in ("ws://apps.sarvam.ai/api/app-runtime/a?sig=x","wss://apps.sarvam.ai@evil.test/api/app-runtime/a?sig=x",
+                "wss://apps.sarvam.ai/api/app-runtime/../outside?sig=x","wss://apps.sarvam.ai/api/app-runtime/a?sig=x#frag",
+                valid+"&user_identifier=other","wss://apps.sarvam.ai/api/other?sig=x","wss://10.0.0.1/api/app-runtime/a?sig=x"):
+        assert vc.signed_url(bad,"x") is None
+    assert vc.client_message('{"type":"client.media.audio_chunk","origin":"client","sample_rate":8000}') is None
+    assert vc.client_message("x"*(vc.MAX_CLIENT_FRAME+1)) is None
+    assert vc.server_message('{"type":"server.event.transcription","role":"user","content":"private"}') is None
+    assert vc.server_message('{"type":"server.event.variable_update","value":"private"}') is None
+    err=RuntimeError("Synthetic redirect")
+    c=vc.upstream(vc.signed_url(valid,"x"));assert c.process_redirect(err) is err
+
+
+def test_voice_coach_hard_deadline_closes_provider(monkeypatch):
+    import asyncio,json
+    from contextlib import asynccontextmanager
+    from starlette.websockets import WebSocketDisconnect
+    import pytest
+    vc=configure_coach(monkeypatch);host=account();s=station(host)
+    r=host.post("/voice-coach/session",json={"station":s,"language":"en-IN","consent":True,"request_id":uuid4().hex})
+    path="/voice-coach/sdk/orgs/freq/workspaces/freq/apps/freq/url?interaction_type=call&version=1"
+    exchange=host.get(path,headers={"X-Freq-Coach":r.json()["grant"]}).json();sock=exchange["url"].split("testserver",1)[1];protocol=["freq-coach."+exchange["reference_id"]]
+    closed=[]
+    class Provider:
+        async def send(self,raw):pass
+        async def recv(self):await asyncio.sleep(5)
+    async def signed(cfg,nonce):return "wss://apps.sarvam.ai/api/app-runtime/fixture?sig=mock"
+    @asynccontextmanager
+    async def upstream(url):
+        try:yield Provider()
+        finally:closed.append(True)
+    monkeypatch.setattr(vc,"fetch_signed",signed);monkeypatch.setattr(vc,"upstream",upstream);monkeypatch.setattr(vc,"SECONDS",.25)
+    with host.websocket_connect(sock,subprotocols=protocol,headers={"origin":"http://testserver"}) as ws:
+        ws.send_json({"type":"client.action.interaction_start","origin":"client"})
+        with pytest.raises(WebSocketDisconnect):ws.receive_json()
+    assert closed==[True] and vc.gate.current is None
+
+
+def test_voice_coach_signing_contract_fixed_headers_bounded_and_no_redirect(monkeypatch):
+    import asyncio,json
+    from contextlib import asynccontextmanager
+    vc=configure_coach(monkeypatch);calls=[]
+    class Response:
+        status_code=200
+        async def aiter_bytes(self):
+            yield json.dumps({"url":"wss://apps.sarvam.ai/api/app-runtime/fixture?sig=synthetic","reference_id":"fixture-ref"}).encode()
+    class Client:
+        def __init__(self,**kw):
+            assert kw=={"timeout":8,"follow_redirects":False,"trust_env":False}
+        async def __aenter__(self):return self
+        async def __aexit__(self,*a):pass
+        @asynccontextmanager
+        async def stream(self,method,url,**kw):
+            assert method=="GET" and url=="https://apps.sarvam.ai/api/app-runtime/orgs/fixture-org/workspaces/fixture-workspace/apps/fixture-app/url"
+            assert kw=={"params":{"interaction_type":"call","version":"7"},"headers":{"X-API-Key":"fixture-only-not-real"}}
+            calls.append(1);yield Response()
+    monkeypatch.setattr(vc.httpx,"AsyncClient",Client)
+    result=asyncio.run(vc.fetch_signed(vc.profile(),"random"))
+    assert result and result.startswith("wss://apps.sarvam.ai/api/app-runtime/fixture?sig=synthetic&") and "user_identifier=freq-random" in result and calls==[1]

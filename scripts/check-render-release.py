@@ -46,14 +46,14 @@ assert len(style_refs) == 1, "Expected exactly one critical session stylesheet"
 style = root / "dist/assets" / style_refs[0].decode()
 assert hashlib.sha256(style.read_bytes()).hexdigest()[:12] == style.name.split(".")[1], "Critical CSS fingerprint mismatch"
 assert {p.name for p in style.parent.glob("*.css")} == {style.name}, "Unexpected stale static styles"
-assert {"dist/index.html", "dist/404.html", str(bundle.relative_to(root)), str(style.relative_to(root)), "radio/assets/freq-app-icon.svg"} <= candidates
+assert {"dist/index.html", "dist/404.html", str(bundle.relative_to(root)), str(style.relative_to(root)), "radio/assets/freq-app-icon.svg", "radio/assets/voice-coach-worklet.js", "radio/assets/sarvam-voice-license.txt", "frontend/vendor/sarvam-voice/LICENSE.txt"} <= candidates
 assert not any(name.startswith("radio/assets/concept/") for name in candidates), "Old reference raster crops must not be published"
 for p in (root/"frontend/radio.css",root/"frontend/web.ts",root/"frontend/hardware3d.ts",bundle):
     assert b"/fonts/concept/" not in p.read_bytes(), "Old raster hardware referenced by current release: " + p.name
 # The split runtime has an explicit, narrow Docker context. No development
 # source, credentials, local data or tests enter the container.
 required_runtime = {"backend/__init__.py", "backend/api.py", "backend/worker.py",
-                    "backend/server_security.py", "backend/language_support.py", "backend/memory.py", "backend/dictate.py", "backend/document_ai.py", "backend/dubbing.py",
+                    "backend/server_security.py", "backend/language_support.py", "backend/memory.py", "backend/dictate.py", "backend/document_ai.py", "backend/dubbing.py", "backend/voice_coach.py",
                     "shared/languages.json", "shared/timezones.json", "scripts/serve-render.py"}
 assert required_runtime <= candidates, "Incomplete backend/shared runtime"
 docker_allowlist = set((root / ".dockerignore").read_text().splitlines())

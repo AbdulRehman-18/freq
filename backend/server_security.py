@@ -265,7 +265,7 @@ class RequestGuard:
         # Include the complete ASGI send, not only route processing: audio
         # responses may be 24 MB, and a slow client can retain the buffer.
         self.media = threading.BoundedSemaphore(1) if low_resource else None
-        connect = "'self'" + (" " + hosted.url + " wss://" + urlsplit(hosted.url).netloc if hosted else "")
+        connect = "'self'" + (" " + hosted.url + " wss://" + urlsplit(hosted.url).netloc + " wss://" + urlsplit(hosted.origin).netloc if hosted else "")
         self.headers = {
             "referrer-policy": "no-referrer",
             "x-frame-options": "DENY",
@@ -289,7 +289,10 @@ class RequestGuard:
         async def secured_send(message):
             if message["type"] == "http.response.start":
                 old = [(k, v) for k, v in message.get("headers", []) if k.decode().lower() not in self.headers]
-                message["headers"] = old + [(k.encode(), v.encode()) for k, v in self.headers.items()]
+                headers_out=dict(self.headers)
+                if not self.hosted and is_loopback(peer) and re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?",host):
+                    headers_out["content-security-policy"]=headers_out["content-security-policy"].replace("connect-src 'self';","connect-src 'self' ws://"+host+";")
+                message["headers"] = old + [(k.encode(), v.encode()) for k, v in headers_out.items()]
             await send(message)
 
         async def reject(code, detail):

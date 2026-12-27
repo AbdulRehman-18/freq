@@ -118,4 +118,46 @@ def fake_dub(method,url,auth=True,**kw):
     assert fmt=="vtt?sig=fixture"
     return 200,b"WEBVTT\n\n00:00:00.000 --> 00:00:02.500\nFictional localized words.\n"
 dubbing._transport=fake_dub
+# Guarded real SDK + FREQ relay over a loopback WebSocket. All upstream
+# interactions are fictional, and the UI clearly marks fixture mode.
+from backend import voice_coach
+import asyncio,base64
+from contextlib import asynccontextmanager
+if os.getenv("FREQ_MOCK_VOICE_COACH")=="1":
+    assert os.getenv("SARVAM_VOICE_API_KEY")=="fixture-only-not-real"
+    assert voice_coach.profile() and voice_coach.profile().app=="fixture-app"
+    voice_coach.FIXTURE_MODE=True
+    async def fake_coach_signed(cfg,nonce):
+        assert cfg.app=="fixture-app" and cfg.version==7
+        print("fake-coach: one signed session",flush=True)
+        return voice_coach.signed_url("wss://apps.sarvam.ai/api/app-runtime/fixture?sig=mock",nonce)
+    @asynccontextmanager
+    async def fake_coach_upstream(url):
+        assert url.startswith("wss://apps.sarvam.ai/api/app-runtime/fixture?sig=mock")
+        class Provider:
+            queue=asyncio.Queue()
+            voiced=False
+            async def send(self,raw):
+                msg=json.loads(raw)
+                if msg["type"]=="client.action.interaction_start":
+                    assert msg["initial_language_name"] in ("English","Kannada")
+                    await self.queue.put(json.dumps({"type":"server.action.interaction_connected","reference_id":"fixture-ref","interaction_id":"fixture-interaction"}))
+                elif msg["type"]=="client.media.audio_chunk":
+                    assert msg["sample_rate"]==16000 and len(base64.b64decode(msg["audio_base64"]))==640
+                    if not self.voiced:
+                        self.voiced=True
+                        print("fake-coach: first valid PCM frame",flush=True)
+                        await self.queue.put(json.dumps({"type":"server.event.transcription","role":"bot","content":"Tell me one little story from your day."}))
+                        # Synthetic nonpersonal tone, not actual Sarvam narration.
+                        raw=b"".join(struct.pack("<h",int(1200*math.sin(i/10))) for i in range(8000))
+                        await self.queue.put(json.dumps({"type":"server.media.audio_chunk","audio_base64":base64.b64encode(raw).decode(),"status":"pending","format":"audio/wav","sample_rate":16000}))
+                        await self.queue.put(json.dumps({"type":"server.media.audio_chunk","audio_base64":"","status":"completed","format":"audio/wav","sample_rate":16000}))
+            async def recv(self):return await self.queue.get()
+        try:yield Provider()
+        finally:print("fake-coach: upstream closed",flush=True)
+    voice_coach.fetch_signed=fake_coach_signed
+    voice_coach.upstream=fake_coach_upstream
+else:
+    async def reject_coach(*a,**kw):raise AssertionError("No live voice request in fixture")
+    voice_coach.fetch_signed=reject_coach
 uvicorn.run(api.app,host="127.0.0.1",port=4187,access_log=False,proxy_headers=False)

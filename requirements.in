@@ -5,3 +5,4 @@ httpx
 sqlalchemy
 psycopg[binary]
 pytest
+websockets==17.3

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SECRET_FILE = Path("/etc/secrets/freq-runtime.env")
 SCHEDULER_FILE = Path("/etc/secrets/freq-scheduler.key")
 REQUIRED = frozenset(("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_KEY", "DATABASE_URL"))
-ALLOWED = REQUIRED | {"SARVAM_API_KEY"}
+ALLOWED = REQUIRED | {"SARVAM_API_KEY","SARVAM_VOICE_API_KEY","SARVAM_VOICE_ORG_ID","SARVAM_VOICE_WORKSPACE_ID","SARVAM_VOICE_APP_ID","SARVAM_VOICE_VERSION","FREQ_VOICE_COACH_ENABLED","FREQ_VOICE_COACH_LANGUAGES"}
 
 
 def parse_secrets(source):
@@ -108,7 +108,7 @@ def child(kind):
             import uvicorn
             uvicorn.run(app, host="0.0.0.0", port=int(os.environ["PORT"]), workers=1,
                         proxy_headers=False, access_log=False, limit_concurrency=8,
-                        timeout_keep_alive=2, timeout_graceful_shutdown=10)
+                        timeout_keep_alive=2, timeout_graceful_shutdown=10, ws_max_size=131072, ws_max_queue=4)
         elif kind == "worker":
             # Lower scheduling priority to preserve interactive latency.
             try:

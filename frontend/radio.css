@@ -1051,3 +1051,16 @@ dialog[data-dragging="true"]::backdrop{transition:none}
 .root .localized-cue{min-height:20px;color:#f1c79b;font-size:13px;line-height:1.5;min-width:0;overflow-wrap:anywhere}
 .root .localized-transcript{display:grid;gap:8px;padding:8px 0;overflow-wrap:anywhere}
 .root .localized-transcript small{color:#c6b7a1;font-variant-numeric:tabular-nums}
+
+
+/* A separate optional rehearsal surface; radio hardware remains unchanged. */
+.root .coach-indicator{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px 16px;border:1px solid #443d34;border-radius:18px;background:#191815}
+.root .coach-signal{display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#2b2924;color:#d3c9b7}
+.root .coach-indicator[data-coach-state="listening"] .coach-signal{background:#382b17;color:#ffb568}
+.root .coach-indicator[data-coach-state="speaking"] .coach-signal{background:#343b22;color:#cbe68a}
+.root .coach-indicator strong{font-variant-numeric:tabular-nums;font-size:24px}
+.root .coach-prompt{border-left:2px solid #ff8c3a;padding:7px 10px;color:#f0e4d4;overflow-wrap:anywhere}
+.root .coach-prompt[hidden],.root .letter-form button[hidden]{display:none}
+
+.root .coach-setup{display:grid;gap:13px}
+.root .coach-setup[hidden]{display:none}
