@@ -1,5 +1,5 @@
 -- FREQ private realtime refresh signals (optional operator installation).
--- Requires the reviewed FREQ schema v3, v4, v5 or v6 and Supabase Realtime. This file does
+-- Requires the reviewed FREQ schema v3, v4, v5, v6 or v7 and Supabase Realtime. This file does
 -- not add app tables, expose rows, alter Auth/Storage, or create scheduled pings.
 -- Use only in the dedicated FREQ project after reviewing existing policies.
 BEGIN;
@@ -15,7 +15,7 @@ BEGIN
     OR to_regprocedure('realtime.topic()') IS NULL THEN RAISE EXCEPTION 'Expected FREQ and Supabase Realtime are unavailable'; END IF;
   SELECT array_agg(c.relname::text),bool_and(c.relrowsecurity) INTO actual,rls FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='freq' AND c.relkind IN ('r','p');
   SELECT array_agg(version ORDER BY version) INTO versions FROM freq.schema_migrations;
-  IF versions=ARRAY[1,2,3,4,5,6] THEN expected:=expected||ARRAY['private_notes','family_letters','localized_drops']; ELSIF versions=ARRAY[1,2,3,4,5] THEN expected:=expected||ARRAY['private_notes','family_letters']; ELSIF versions=ARRAY[1,2,3,4] THEN expected:=expected||ARRAY['private_notes']; ELSIF versions IS DISTINCT FROM ARRAY[1,2,3] THEN RAISE EXCEPTION 'Unexpected FREQ schema version; stop'; END IF;
+  IF versions=ARRAY[1,2,3,4,5,6,7] THEN expected:=expected||ARRAY['private_notes','family_letters','localized_drops','queued_listens']; ELSIF versions=ARRAY[1,2,3,4,5,6] THEN expected:=expected||ARRAY['private_notes','family_letters','localized_drops']; ELSIF versions=ARRAY[1,2,3,4,5] THEN expected:=expected||ARRAY['private_notes','family_letters']; ELSIF versions=ARRAY[1,2,3,4] THEN expected:=expected||ARRAY['private_notes']; ELSIF versions IS DISTINCT FROM ARRAY[1,2,3] THEN RAISE EXCEPTION 'Unexpected FREQ schema version; stop'; END IF;
   IF NOT coalesce(rls,false) OR NOT coalesce(actual<@expected AND expected<@actual,false) THEN RAISE EXCEPTION 'Unexpected FREQ manifest; stop'; END IF;
   IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='realtime' AND c.relname='messages' AND c.relrowsecurity) THEN RAISE EXCEPTION 'Realtime messages RLS unavailable'; END IF;
   IF EXISTS(SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname='realtime' AND tablename='messages'
@@ -119,6 +119,10 @@ BEGIN
         PERFORM freq.realtime_refresh_station(station_id);
       END LOOP;
     END IF;
+  ELSIF TG_TABLE_NAME='queued_listens' THEN
+    IF TG_OP='DELETE' THEN source_id:=OLD.drop_id;ELSE source_id:=NEW.drop_id;END IF;
+    SELECT station INTO station_id FROM freq.drops WHERE id=source_id;
+    PERFORM freq.realtime_refresh_station(station_id);
   ELSIF TG_TABLE_NAME='story_memory' THEN
     IF TG_OP='UPDATE' AND OLD.category IS NOT DISTINCT FROM NEW.category THEN RETURN NULL;END IF;
     IF TG_OP='DELETE' THEN source_id:=OLD.drop_id;ELSE source_id:=NEW.drop_id;END IF;
@@ -146,4 +150,11 @@ DROP TRIGGER IF EXISTS freq_refresh_profiles ON freq.profiles;
 CREATE TRIGGER freq_refresh_profiles AFTER UPDATE OF name ON freq.profiles FOR EACH ROW EXECUTE FUNCTION freq.realtime_refresh_change();
 DROP TRIGGER IF EXISTS freq_refresh_memory ON freq.story_memory;
 CREATE TRIGGER freq_refresh_memory AFTER INSERT OR DELETE OR UPDATE OF category ON freq.story_memory FOR EACH ROW EXECUTE FUNCTION freq.realtime_refresh_change();
+-- v7 adds only an opaque refresh signal; v3-v6 remain supported.
+DO $$ BEGIN
+  IF to_regclass('freq.queued_listens') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS freq_refresh_queued_listens ON freq.queued_listens;
+    CREATE TRIGGER freq_refresh_queued_listens AFTER INSERT OR UPDATE OR DELETE ON freq.queued_listens FOR EACH ROW EXECUTE FUNCTION freq.realtime_refresh_change();
+  END IF;
+END $$;
 COMMIT;

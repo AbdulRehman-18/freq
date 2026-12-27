@@ -108,10 +108,21 @@ def verify_existing_freq_schema(q, expected_tables, schema_version):
             raise RuntimeError("Unexpected localization schema or direct access; review before deployment")
 
 
+    if "queued_listens" in expected_tables:
+        grants=q("select has_table_privilege('service_role','freq.queued_listens','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as exposed")
+        policies=q("select policyname from pg_catalog.pg_policies where schemaname='freq' and tablename='queued_listens'")
+        columns=q("select column_name from information_schema.columns where table_schema='freq' and table_name='queued_listens'")
+        constraints=q("select contype,confdeltype,conname from pg_catalog.pg_constraint where conrelid='freq.queued_listens'::regclass and (contype in ('p','c') or (contype='f' and confrelid='freq.drops'::regclass))")
+        if (grants[0]["exposed"] or policies or {r["column_name"] for r in columns}!={"drop_id","permission_id","granted","expires"}
+                or not any(r["contype"]=="p" for r in constraints) or not any(r["contype"]=="f" and r["confdeltype"]=="c" for r in constraints)
+                or not any(r["contype"]=="c" and r["conname"]=="queued_listens_expiry_check" for r in constraints)):
+            raise RuntimeError("Unexpected queued-listen permission schema or direct access; review before deployment")
+
+
 def realtime_ready(q):
     """Read-only capability probe; unavailable/extra policies fail closed.
 
-    The optional SQL script owns these three scoped policies and eight triggers.
+    The optional SQL script owns these three scoped policies and eight triggers (nine on v7).
     No FREQ table joins the public realtime publication and no direct grant is
     required. REST remains the data authority if a signal is missed.
     """
@@ -136,6 +147,7 @@ def realtime_ready(q):
       where n.nspname='freq' and t.tgname like 'freq_refresh_%' and not t.tgisinternal
       and t.tgfoid=to_regprocedure('freq.realtime_refresh_change()')""")
     names={"freq_refresh_members":"members","freq_refresh_stations":"stations","freq_refresh_drops":"drops","freq_refresh_episodes":"episodes","freq_refresh_replies":"replies","freq_refresh_invites":"invites","freq_refresh_profiles":"profiles","freq_refresh_memory":"story_memory"}
+    if q("select to_regclass('freq.queued_listens') is not null as present")[0]["present"]:names["freq_refresh_queued_listens"]="queued_listens"
     return len(triggers)==len(names) and all(names.get(r["name"])==r["table_name"] and r["enabled"] in ("O","A") for r in triggers)
 
 

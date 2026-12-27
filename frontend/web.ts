@@ -62,6 +62,8 @@ type Episode = {
   status: string;
   parts: Part[];
 };
+type QueuedVoice={id:string;author:string;name:string;created:number;expires:number};
+type BroadcastReceipt={id:string|null;outcome:"created"|"reused"|"empty"|"retried";status:string|null;day:string;pending:number;next_broadcast:BroadcastSlot};
 type Station = Person & {
   owner: string;
   freq: string;
@@ -71,7 +73,9 @@ type Station = Person & {
   members: Person[];
   episodes: Episode[];
   pending: number;
-  drops: { id: string; created: number; episode: string; lang?:string; consent?: number; memory_enabled?:number; memory_category?:string|null; private_note_version?:string|null }[];
+  drops: { id: string; created: number; episode: string|null; lang?:string; consent?: number; memory_enabled?:number; memory_category?:string|null; private_note_version?:string|null;early_listen_expires?:number|null }[];
+  early_listens?:QueuedVoice[];
+  today_broadcast?:{id:string;day:string;status:string}|null;
   links: { token: string; remaining: number; expires?:number }[];
   next_broadcast?:BroadcastSlot;
 };
@@ -118,6 +122,7 @@ let realtimeConfigured=false;
 let coachLanguages:string[]=[];
 let coachFixture=false;
 let stopActiveCoach:(()=>void)|undefined;
+let stopQueuedPreview:(()=>void)|undefined;
 class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -390,7 +395,7 @@ function animatePanel(from:Keyframe,to:Keyframe,ms:number,done?:()=>void){
 }
 function close(immediate=false){
   if(lockedSignIn)return;
-  stopActiveCoach?.();
+  stopActiveCoach?.();stopQueuedPreview?.();
   if(immediate||!dialog.open||reducedMotion()){finishClose(!immediate);return;}
   if(closing)return;
   const c=getComputedStyle(dialog),from={transform:c.transform,opacity:c.opacity};
@@ -670,7 +675,7 @@ function setup() {
     if (loaded) audio.currentTime = +seek.value;
     update();
   };
-  audio.ontimeupdate = update;
+  audio.ontimeupdate = audio.onseeked = update;
   audio.onplay = audio.onpause = audio.onended = transport;
   transport();
   const dial = button("dial");
@@ -687,19 +692,32 @@ function setup() {
   });
   button("broadcast").onclick = () =>
     perform(button("broadcast"),async () => {
-      const station=s?.id,epoch=sessionEpoch;
-      const failed=s?.episodes[0]?.status==="failed"?s.episodes[0].id:undefined;
-      const id = await api(failed?"episodes/"+failed+"/retry":base()+"/episodes", {});
-      if(epoch!==sessionEpoch)return;
-      if(s?.id===station)eid="";
-      await refresh();
+      if(!s)return;
+      const station=s.id,epoch=sessionEpoch,zone=s.zone;
+      const failed=s.episodes[0]?.status==="failed"?s.episodes[0].id:undefined;
+      const result=await api(failed?"episodes/"+failed+"/retry":base()+"/episodes?receipt=true",{});
       if(epoch!==sessionEpoch||s?.id!==station)return;
-      message(
-        !id ? "Record an update first."
-        : failed ? (id===ep?.id?"Cassette is ready to play.":"Retrying the failed broadcast…")
-        : id===ep?.id ? "Already broadcast today. New recordings will air tomorrow."
-        : "Preparing your broadcast…",
-      );
+      const receipt:BroadcastReceipt|undefined=result&&typeof result==="object"&&"outcome" in result?result:undefined;
+      const describe=()=>{
+        if(failed)return "Broadcast retry requested. The existing cassette will be updated when ready.";
+        if(!receipt)return result?"Broadcast requested. Check the cassette status.":"Record an update first.";
+        if(receipt.outcome==="empty")return "Record an update first.";
+        if(receipt.outcome==="created"||receipt.outcome==="retried")return "Preparing your broadcast…";
+        if(receipt.status!=="ready")return "Today's broadcast is already being prepared.";
+        const queued=receipt.pending;
+        return "Today's cassette has already aired."+(queued?" "+queued+" recording"+(queued===1?"":"s")+" queued for "+slotText(receipt.next_broadcast,zone)+". Open queued voices to see what's available now.":"");
+      };
+      // A receipt confirms the request even if the independent state read fails.
+      message(describe(),"success");
+      try{await refresh();}
+      catch{if(epoch===sessionEpoch&&s?.id===station){connection(true);message(describe()+" Reconnecting…","success");}return;}
+      if(epoch!==sessionEpoch||s?.id!==station)return;
+      if(receipt&&["created","retried"].includes(receipt.outcome)&&s?.episodes.some(e=>e.id===receipt.id&&e.status==="ready")){message("Your cassette is ready to play.","success");}
+      if(receipt?.outcome==="reused"&&receipt.status==="ready"&&receipt.id&&ep?.id!==receipt.id){
+        // The explicit Today's cassette action selects it; unrelated ready
+        // events instead leave deliberate older listening untouched.
+        select(station,receipt.id);
+      }
     });
 }
 function cancelPendingPlayback(){
@@ -834,10 +852,13 @@ function digits(f: string) {
   ui("scale").style.setProperty("--freq", (+f - 88) * 5 + "%");
   paintRadioAngle(radioDragAngle??dialRotation(+f));
 }
+function slotText(slot:BroadcastSlot|undefined,zone:string){
+  return validSlot(slot)?date(slot.day)+" · "+slot.local_time+" ("+zone+")":"the next scheduled slot";
+}
 function renderSchedule(){
   const alarm=ui("alarm"),slot=s?.next_broadcast;
   const description=!s?"No station selected":busy()?"Preparing broadcast…":latestStatus()==="failed"?"Broadcast needs a retry":
-    validSlot(slot)?"Next slot · "+slot.local_time+" · "+s.zone:"Daily broadcast at "+s.alarm+" · "+s.zone;
+    validSlot(slot)?"Next slot · "+(s.pending?new Date(slot.day+"T12:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",timeZone:"UTC"})+" · ":"")+slot.local_time+" · "+s.zone:"Daily broadcast at "+s.alarm+" · "+s.zone;
   const remaining=s&&!busy()&&latestStatus()!=="failed"&&validSlot(slot)?timeRemaining(slot.at,serverTime()):"";
   const signature=description+"|"+remaining;
   if(alarm.dataset.scheduleText===signature)return;
@@ -847,9 +868,12 @@ function renderSchedule(){
 }
 window.setInterval(()=>{if(!document.hidden&&root.dataset.session==="ready")renderSchedule();},15000);
 function render(jump?: number) {
+  const priorStation=s?.id,priorEpisode=ep;
   s = data.stations.find((x) => x.id === sid) || data.stations[0];
   owner = s?.owner === data.id;
-  ep = episodes().find((e) => e.id === eid) || episodes()[0];
+  const ready=episodes(),latest=ready[0];
+  if(jump===undefined&&priorEpisode&&s?.id===priorStation&&!eid&&latest?.id!==priorEpisode.id&&ready.some(e=>e.id===priorEpisode.id)&&(!audio.paused||!!playRequested))eid=priorEpisode.id;
+  ep = ready.find((e) => e.id === eid) || latest;
   ui("profile").textContent = initial(data.name);
   ui("station").textContent = s ? "PRIVATE STATION" : "CHOOSE STATION";
   ui("station").ariaLabel = s ? "Choose station · " + s.name : "Choose or create a station";
@@ -894,7 +918,7 @@ function render(jump?: number) {
   button("broadcast").hidden = !owner;
   button("broadcast").disabled = busy();
   button("broadcast").textContent =
-    s?.episodes[0]?.status === "failed" ? "Retry broadcast" : "Broadcast now";
+    s?.episodes[0]?.status === "failed" ? "Retry broadcast" : s?.today_broadcast?.status==="ready"?"Today's cassette":"Broadcast now";
   digits(s?.freq || "");
   ui("lcd-station").textContent = s?.name || "Choose a station";
   ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
@@ -906,7 +930,16 @@ function render(jump?: number) {
     latestStatus()==="failed"?"Couldn’t finish this cassette. Retry when ready.":
     s.pending?s.pending+" recording"+(s.pending===1?"":"s")+" queued":
     "No new recordings queued":"Create a station to begin";
-  if(meta.textContent!==status)meta.textContent=status;
+  const available=(s?.early_listens||[]).filter(v=>v.expires>serverTime()).length;
+  const queueSignature=JSON.stringify([status,s?.id,s?.pending,available,s?.next_broadcast?.at]);
+  if(meta.dataset.queueSignature!==queueSignature){
+    meta.dataset.queueSignature=queueSignature;meta.replaceChildren(el("span",status));
+    if(s?.pending){
+      const queueLink=el("button","Queued voices","queue-link");queueLink.type="button";queueLink.dataset.ui="queued-voices";queueLink.dataset.panel="Queued voice drops";
+      queueLink.setAttribute("aria-label","View queued voice drops"+ (available?", "+available+" available early":""));queueLink.append(icon(ChevronRight,14));
+      meta.append(queueLink);
+    }
+  }
   ui("tape-name").textContent = ep ? s!.name : "Blank tape";
   ui("tapefoot").textContent = ep ? clock(duration()) : "—";
   ui("cassette-date").textContent = ep ? date(ep.day) : "No cassette loaded";
@@ -918,6 +951,15 @@ function render(jump?: number) {
     badge.dataset.hostIncluded=String(status.included);badge.title=status.detail;badge.setAttribute("aria-label",status.detail);
     cassetteLength.append(badge);
   }
+  let newer=ui("cassette-meta").parentElement!.querySelector<HTMLElement>(".new-cassette-notice");
+  if(!newer){newer=el("div","","new-cassette-notice");newer.setAttribute("aria-live","polite");ui("cassette-meta").after(newer);}
+  newer.hidden=!ep||!latest||ep.id===latest.id;
+  if(!newer.hidden&&latest&&s){
+    if(newer.dataset.episode!==latest.id){
+      newer.dataset.episode=latest.id;const go=action("Open",()=>{if(s&&episodes()[0])select(s.id,episodes()[0].id);},ChevronRight,"new-cassette-open");go.setAttribute("aria-label","Open newest cassette");
+      newer.replaceChildren(el("span","New cassette ready · "+date(latest.day)),go);
+    }
+  }else{delete newer.dataset.episode;newer.replaceChildren();}
   button("record").disabled = !s;
   button("eject").disabled = !s;
   button("archive-link").disabled = !s;
@@ -1238,18 +1280,18 @@ function panel(title: string, back=false) {
   }
   if (!s) return;
   if (title === "Members") {
-    const memberSignature=()=>JSON.stringify([s?.id,s?.members.map(m=>[m.id,m.name]),owner]);
+    const memberSignature=()=>JSON.stringify([s?.id,s?.members.map(m=>[m.id,m.name,m.has_pending]),owner]);
     const before=memberSignature();panelStateRefresh=()=>{if(dialog.dataset.sheet===title&&memberSignature()!==before&&!closing){const y=dialog.scrollTop;panel(title,true);dialog.scrollTop=y;}};
     for (const p of s.members) {
       if (owner && p.id !== data.id)
-        row(p.name, "Remove", () =>
+        row(p.name+(p.has_pending?" · Queued":""), "Remove", () =>
           remove(
             base() + "/members/" + p.id,
             "Remove member and their recordings?",
             title,
           ),
         );
-      else say(p.name + (p.id === s.owner ? " · Host" : ""));
+      else say(p.name + (p.id === s.owner ? " · Host" : "")+(p.has_pending?" · Queued":""));
     }
     if (owner) primary("Invite family", () => panel("Invite family"), UserPlus);
     else item("Leave station",async()=>{
@@ -1311,6 +1353,65 @@ function panel(title: string, back=false) {
       }finally{create.disabled=false;create.replaceChildren(icon(UserPlus,16),"Create invite link");}
     },UserPlus,"primary");
     append(create,linkResult,activeLinks);renderLinks();panelStateRefresh=renderLinks;
+  }
+  if(title==="Queued voice drops"){
+    const stationId=s.id,epoch=sessionEpoch;let active=true,generation=0,mediaUrl="",selected="",loading=false;
+    const current=()=>active&&epoch===sessionEpoch&&s?.id===stationId&&dialog.dataset.sheet===title&&!closing;
+    say("Your station keeps one cassette per day. Authors can separately let station members listen before the next scheduled broadcast.");
+    const nextSlot=el("p","","queued-slot"),summary=el("p","","memory-status"),contributors=el("p","","queued-contributors"),list=el("div","","queued-list");summary.setAttribute("role","status");
+    const player=el("audio");player.controls=true;player.preload="metadata";player.hidden=true;player.dataset.ui="queued-player";
+    const nowPlaying=el("p","","queued-playing");nowPlaying.setAttribute("role","status");
+    const access=(id:string)=>{
+      if(!current()||!s)return undefined;
+      const own=s.drops.find(d=>d.id===id&&!d.episode);
+      if(own)return {id,name:"Your recording",created:own.created,mine:true,expires:own.early_listen_expires&&own.early_listen_expires>serverTime()?own.early_listen_expires:null};
+      const grant=(s.early_listens||[]).find(v=>v.id===id&&v.expires>serverTime());
+      return grant?{id,name:grant.name,created:grant.created,mine:false,expires:grant.expires}:undefined;
+    };
+    const releasePreview=(text="")=>{
+      ++generation;loading=false;selected="";player.pause();player.removeAttribute("src");player.load();if(mediaUrl)URL.revokeObjectURL(mediaUrl);mediaUrl="";player.hidden=true;nowPlaying.textContent=text;
+    };
+    stopQueuedPreview=()=>releasePreview("Preview closed. Tap Listen to load it again.");
+    const expiryText=(at:number)=>{
+      try{return new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:s!.zone}).format(new Date(at*1000))+" ("+s!.zone+")";}catch{return new Date(at*1000).toISOString().slice(0,16)+" UTC";}
+    };
+    const listen=async(id:string)=>{
+      const row=access(id);if(!row||loading)return;
+      releasePreview();audio.pause();const nonce=++generation;loading=true;selected=id;nowPlaying.textContent="Loading original voice…";
+      try{
+        const blob=await api("audio/drop/"+id) as Blob;
+        if(nonce!==generation||!current()||!access(id)||document.hidden||hostBackground||!navigator.onLine)return;
+        mediaUrl=URL.createObjectURL(blob);player.src=mediaUrl;player.hidden=false;loading=false;nowPlaying.textContent=row.name+" · Original voice";
+        // One explicit Listen gesture can start the single preview. Safari
+        // may require the native player control after the async media fetch.
+        try{await player.play();}catch{if(nonce===generation&&current())nowPlaying.textContent=row.name+" · Tap Play";}
+      }catch(error){if(nonce===generation&&current())releasePreview(error instanceof Error?error.message:"Recording unavailable. Try again.");}
+      finally{if(nonce===generation)loading=false;}
+    };
+    player.onplay=()=>{if(!selected||!access(selected)||document.hidden||hostBackground||!navigator.onLine){releasePreview("Early listening is no longer available.");return;}audio.pause();};
+    let signature="";
+    const show=()=>{
+      if(!current()||!s)return;
+      if(selected&&!access(selected))releasePreview("This recording is no longer available for early listening.");
+      const own=s.drops.filter(d=>!d.episode).map(d=>access(d.id)!).filter(Boolean);
+      const others=(s.early_listens||[]).filter(v=>v.author!==data.id&&v.expires>serverTime()).map(v=>access(v.id)!).filter(Boolean);
+      const rows=[...own,...others].sort((a,b)=>a.created-b.created||a.id.localeCompare(b.id));
+      const visibleOther=others.length,hidden=Math.max(0,s.pending-own.length-visibleOther);
+      nextSlot.textContent="Next scheduled broadcast · "+slotText(s.next_broadcast,s.zone);
+      summary.textContent=s.pending?s.pending+" queued · "+rows.length+" available to you" : "No recordings queued";
+      const names=s.members.filter(m=>m.has_pending).map(m=>m.id===data.id?"You":m.name);contributors.hidden=!names.length;contributors.textContent=names.length?"Queued from: "+names.slice(0,10).join(", ")+(names.length>10?" +"+(names.length-10)+" more":""):"";
+      const sig=JSON.stringify([rows,hidden,s.pending]);if(sig===signature)return;signature=sig;list.replaceChildren();
+      for(const row of rows){
+        const entry=el("div","","queued-row"),copy=el("div","","queued-copy");
+        copy.append(el("strong",row.name),el("small",row.mine?(row.expires&&row.expires>serverTime()?"Early listening enabled":"Private preview until broadcast"):"Shared until "+expiryText(row.expires!)));
+        const play=action("Listen",()=>listen(row.id),Play,"secondary queued-listen");play.setAttribute("aria-label","Listen to "+row.name);entry.append(copy,play);list.append(entry);
+      }
+      if(hidden)list.append(el("p",hidden+" more recording"+(hidden===1?" is":"s are")+" queued for the scheduled broadcast. Their authors haven’t enabled early listening.","privacy-note"));
+      if(!rows.length&&!hidden)list.append(el("p","Share a voice drop to add it to the next show.","privacy-note"));
+    };
+    append(nextSlot,summary,contributors,list,nowPlaying,player,action("My recordings",()=>panel("My recordings"),AudioLines,"secondary"));
+    const timer=window.setInterval(()=>{if(current())show();},1000);panelStateRefresh=show;
+    cleanup=()=>{active=false;clearInterval(timer);releasePreview();stopQueuedPreview=undefined;};show();return;
   }
   if (title === "Cassettes") {
     say("Every broadcast from " + s.name + " becomes a cassette.");
@@ -1943,6 +2044,19 @@ function panel(title: string, back=false) {
     for(const d of s.drops){
       const label=new Date(d.created*1000).toLocaleDateString()+" · "+(d.episode?"On tape":"Queued");
       row(label,"Delete",()=>remove("drops/"+d.id,"Delete this recording, its private note, localized copy and related replies? Downloaded copies cannot be recalled.",title));
+      if(!d.episode){
+        const enabled=!!d.early_listen_expires&&d.early_listen_expires>serverTime(),card=el("div","","queued-own-actions");
+        card.append(el("small",enabled?"Station members can listen early until the cutoff.":"Only you can preview this voice before it airs."));
+        const toggle=action(enabled?"Stop early listening":"Allow early listening",async()=>{
+          if(!enabled&&!confirm("Let everyone who belongs to this private station listen to your original voice before the next scheduled broadcast? You can stop early listening, but downloaded copies cannot be recalled. This does not enable AI."))return;
+          const epoch=sessionEpoch,station=s?.id;
+          const result=await api("drops/"+d.id+"/early-listen",{enabled:!enabled});
+          if(epoch!==sessionEpoch||s?.id!==station)return;
+          const saved=result.enabled?"Early listening enabled":"Early listening stopped";message(saved,"success");
+          try{await refresh();}catch{if(epoch===sessionEpoch&&s?.id===station){connection(true);message(saved+". Reconnecting…","success");}return;}
+          if(epoch===sessionEpoch&&s?.id===station&&card.isConnected&&dialog.dataset.sheet===title){panel(title);message(saved,"success");}
+        },undefined,"secondary");card.append(toggle,action("Preview queued voices",()=>panel("Queued voice drops"),AudioLines,"secondary"));append(card);
+      }
       append(action("Private note",()=>{privateNoteId=d.id;panel("Private note");},AudioLines,"secondary private-note-open"));
       append(action("Localize recording",()=>{localizationDropId=d.id;localizationId=undefined;panel("Localized voice");},AudioLines,"secondary private-note-open"));
       if(d.consent===1){
@@ -2222,8 +2336,8 @@ function recorder(p: Part | undefined, offset: number) {
         player.src = preview = URL.createObjectURL(blob);
         const id = crypto.randomUUID(),
           lang = language(s?.lang||"en-IN"),
-          consent = el("input"), memoryOptIn=el("input");
-        memoryOptIn.type="checkbox";memoryOptIn.disabled=true;
+          consent = el("input"), memoryOptIn=el("input"),earlyListen=el("input");
+        memoryOptIn.type="checkbox";memoryOptIn.disabled=true;earlyListen.type="checkbox";earlyListen.checked=false;
         consent.type = "checkbox";
         consent.addEventListener("change",()=>{memoryOptIn.disabled=!consent.checked||aiConfigured===false;if(memoryOptIn.disabled)memoryOptIn.checked=false;});
         consent.disabled=aiConfigured===false;
@@ -2238,7 +2352,8 @@ function recorder(p: Part | undefined, offset: number) {
           );
           option.className = "opt";
           const memoryOption=field("Include this recording in Memory Finder. Its captions may be sent to Sarvam for meaning search and optional topic suggestions.",memoryOptIn);memoryOption.className="opt";
-          area.append(field("Spoken language", lang), option,memoryOption);
+          const listenOption=field("Let station members listen before the next scheduled broadcast. You can stop early listening in My recordings.",earlyListen);listenOption.className="opt";
+          area.append(field("Spoken language", lang),listenOption,option,memoryOption);
           if(aiConfigured===false)area.append(el("p","AI processing is not configured on this server. Your original voice can still be shared.","privacy-note"));
         }
         const uploadStatus=el("p","","record-upload-feedback");uploadStatus.hidden=true;uploadStatus.setAttribute("aria-live","polite");
@@ -2253,24 +2368,24 @@ function recorder(p: Part | undefined, offset: number) {
             else {
               f.set("lang", lang.value);
               f.set("consent",String(consent.checked&&aiConfigured!==false));
-              f.set("memory_opt_in",String(memoryOptIn.checked&&consent.checked&&aiConfigured!==false));
+              f.set("memory_opt_in",String(memoryOptIn.checked&&consent.checked&&aiConfigured!==false));f.set("early_listen",String(earlyListen.checked));
             }
             send.disabled=discard.disabled=true;
-            lang.disabled=consent.disabled=memoryOptIn.disabled=true;
+            lang.disabled=consent.disabled=memoryOptIn.disabled=earlyListen.disabled=true;
             uploadStatus.hidden=false;delete uploadStatus.dataset.error;uploadStatus.removeAttribute("role");
             uploadStatus.textContent=p?"Sending your private reply…":"Sharing your recording…";
             const label=p?"Send privately":"Share with station";
             send.replaceChildren(icon(Send,16),p?"Sending…":"Sharing…");
             try {
               const epoch=sessionEpoch;
-              await api(target,f);
+              const uploaded=await api(target,f);
               if(epoch!==sessionEpoch||!active)return;
               // The upload has a confirmed receipt. A later state-refresh
               // failure must not pretend the share failed or invite re-upload.
               close();
               const saved=p?"Private reply sent":"Recording queued for the next broadcast";
               message(saved,"success");
-              try{await refresh();}
+              try{await refresh();if(!p&&epoch===sessionEpoch&&s?.drops.some(d=>d.id===uploaded&&d.early_listen_expires&&d.early_listen_expires>serverTime()))message(saved+" · early listening enabled","success");}
               catch{if(epoch===sessionEpoch){connection(true);message(saved+". Reconnecting…","success");}}
             } catch(error){
               if(active&&uploadStatus.isConnected){
@@ -2279,7 +2394,7 @@ function recorder(p: Part | undefined, offset: number) {
               }
             } finally {
               send.disabled=discard.disabled=false;
-              lang.disabled=false;consent.disabled=aiConfigured===false;
+              lang.disabled=false;consent.disabled=aiConfigured===false;earlyListen.disabled=false;
               memoryOptIn.disabled=!consent.checked||aiConfigured===false;
               send.replaceChildren(icon(Send,16),label);
             }
@@ -2737,14 +2852,14 @@ audio.addEventListener("timeupdate",()=>persistResume());
 audio.addEventListener("pause",()=>persistResume(true));
 function onBackground(){
   ++mediaInterruptionEpoch;cancelPendingPlayback();
-  persistResume(true);pauseActiveRecording();stopActiveCoach?.();audio.pause();
+  persistResume(true);pauseActiveRecording();stopActiveCoach?.();stopQueuedPreview?.();audio.pause();
   for(const a of dialog.querySelectorAll("audio"))a.pause();
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden){onBackground();stopUpdates();}else resumeUpdates(true);});
 window.addEventListener("pagehide",()=>{onBackground();stopUpdates();});
 window.addEventListener("pageshow",()=>resumeUpdates(true));
 window.addEventListener("focus",()=>resumeUpdates(true));
-window.addEventListener("offline",()=>{stopUpdates();if(root.dataset.session==="ready")connection(true);});
+window.addEventListener("offline",()=>{stopUpdates();stopQueuedPreview?.();if(root.dataset.session==="ready")connection(true);});
 window.addEventListener("online",()=>resumeUpdates(true));
 window.addEventListener("freq-host-hidden",onBackground);
 window.addEventListener("freq-host-background",()=>{hostBackground=true;stopUpdates();});

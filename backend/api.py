@@ -1,4 +1,6 @@
 import hashlib
+import io
+import wave
 import json
 import math
 import os
@@ -48,7 +50,7 @@ db = create_engine(
 )
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(RequestGuard, hosted=hosted, low_resource=low_resource)
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MAX_EPISODE_CLIPS = 24
 MAX_PENDING_STATION = 72
 MAX_DROPS_PER_HOUR = 12
@@ -108,6 +110,7 @@ additional_schema = {
     "private_notes": "drop_id text primary key references drops(id) on delete cascade, version text not null, note_text text not null default '', generation text, generation_until double precision not null default 0",
     "family_letters": "id text primary key, station text not null references stations(id) on delete cascade, author text not null, version text not null, title text not null, body text not null default '', shared integer not null default 0 check(shared in (0,1)), scan_status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, created double precision not null",
     "localized_drops": "id text primary key, drop_id text not null unique references drops(id) on delete cascade, version text not null, target text not null, status text not null, job_id text, operation text, poll_after double precision not null default 0, poll_count integer not null default 0, audio text, captions text not null default '[]', shared integer not null default 0 check(shared in (0,1)), source_duration double precision not null, created double precision not null",
+    "queued_listens": "drop_id text primary key references drops(id) on delete cascade, permission_id text not null, granted double precision not null, expires double precision not null, constraint queued_listens_expiry_check check(expires>granted)",
 }
 indexes = [
     "create index if not exists member_person_idx on members(person,station)",
@@ -161,12 +164,14 @@ def init():
                 q("revoke all on private_notes from service_role")
                 q("revoke all on family_letters from service_role")
                 q("revoke all on localized_drops from service_role")
+                q("revoke all on queued_listens from service_role")
         q("insert into schema_migrations values (1,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (2,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (3,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (4,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (5,:at) on conflict do nothing", at=time.time())
         q("insert into schema_migrations values (6,:at) on conflict do nothing", at=time.time())
+        q("insert into schema_migrations values (7,:at) on conflict do nothing", at=time.time())
         if hosted:
             verify_existing_freq_schema(q, set(schema) | set(additional_schema), SCHEMA_VERSION)
 
@@ -461,12 +466,23 @@ def state(u=User):
                 person["has_pending"]=bool(person["has_pending"])
             s["drops"] = q(
                 """select d.id,d.episode,d.created,d.consent,d.lang,case when m.drop_id is null then 0 else 1 end as memory_enabled,
-                    m.category as memory_category,n.version as private_note_version
+                    m.category as memory_category,n.version as private_note_version,
+                    case when d.episode is null and l.expires>:now then l.expires else null end as early_listen_expires
                     from drops d left join story_memory m on m.drop_id=d.id left join private_notes n on n.drop_id=d.id
+                    left join queued_listens l on l.drop_id=d.id
                     where d.station=:s and d.author=:u order by d.created desc""",
                 s=sid,
                 u=u,
+                now=as_of,
             )
+            # Only author-opted-in, still-queued audio metadata. Other queued
+            # recordings remain visible as aggregate/member status, never IDs.
+            s["early_listens"] = q("""select d.id,d.author,p.name,d.created,l.expires
+                from queued_listens l join drops d on d.id=l.drop_id
+                join members m on m.station=d.station and m.person=d.author
+                join profiles p on p.id=d.author
+                where d.station=:s and d.episode is null and l.expires>:now
+                order by d.created,d.id""",s=sid,now=as_of)
             s["pending"] = q(
                 "select count(*) as n from drops where station=:s and episode is null",
                 s=sid,
@@ -477,8 +493,11 @@ def state(u=User):
             )
             for e in s["episodes"]:
                 e["parts"] = json.loads(e.pop("manifest"))
-            s["next_broadcast"]=next_broadcast_slot(s,{e["day"] for e in s["episodes"]},
-                                                    datetime.fromtimestamp(as_of,timezone.utc))
+            instant=datetime.fromtimestamp(as_of,timezone.utc)
+            today,_=due_broadcast(s,manual=True,now=instant)
+            aired=next((e for e in s["episodes"] if e["day"]==today),None)
+            s["today_broadcast"]={k:aired[k] for k in ("id","day","status")} if aired else None
+            s["next_broadcast"]=next_broadcast_slot(s,{e["day"] for e in s["episodes"]},instant)
             if s["owner"] == u:
                 s["links"] = q(
                     "select token,remaining,expires from invites where station=:s and remaining>0 and expires>:t",
@@ -556,7 +575,11 @@ def settings(data: Settings, sid: str = "", u=User):
         if not sid:
             return station(q, u, name, f, zone, data.alarm, data.lang, data.request_id)
         lock_station(q, sid)
-        member(q, sid, u, True)
+        previous=member(q, sid, u, True)
+        # A new scheduling policy ends old permissions at the earliest
+        # opportunity rather than silently extending an author's consent.
+        if previous["zone"]!=zone or previous["alarm"]!=data.alarm:
+            q("delete from queued_listens where drop_id in (select id from drops where station=:s)",s=sid)
         q(
             "update stations set name=:n,freq=:f,zone=:z,alarm=:a,lang=:l where id=:s",
             n=name,
@@ -628,6 +651,7 @@ def remove(q, d):
     for r in q("delete from replies where source=:d returning audio", d=d["id"]):
         purge(q, r["audio"])
     purge(q, d["original"], d["audio"])
+    q("delete from queued_listens where drop_id=:d",d=d["id"])
     q("delete from story_memory where drop_id=:d",d=d["id"])
     q("delete from private_notes where drop_id=:d",d=d["id"])
     remove_localization(q,d["id"])
@@ -746,6 +770,7 @@ def upload(
     request_id: Annotated[UUID, Form()],
     consent: bool = Form(False),
     memory_opt_in: bool = Form(False),
+    early_listen: bool = Form(False),
     lang: str = Form("en-IN"),
     offset: float = Form(0, ge=0),
     s: str = "",
@@ -756,6 +781,7 @@ def upload(
     kind, target = ("reply", d) if d else ("drop", s)
     check(math.isfinite(offset), "Invalid playback offset", 422)
     check(not memory_opt_in or (not d and consent), "Memory Finder requires separate author consent and a station voice drop",422)
+    check(not early_listen or not d,"Immediate station listening is not available for private replies",422)
 
     def validate(q):
         if d:
@@ -850,6 +876,8 @@ def upload(
                 )
             if not row and memory_opt_in:
                 q("insert into story_memory(drop_id,permission_id) values (:d,:p)",d=key,p=uid())
+            if not row and early_listen:
+                grant_early_listen(q,key,member(q,s,u),time.time())
             promote(q,*keys)
     except Exception:
         # Unpublished objects are already durably staged and can always be
@@ -902,26 +930,77 @@ def next_broadcast_slot(station_row, occupied_days, now=None):
     raise RuntimeError("Unable to derive next broadcast slot")
 
 
-def queue(q,s,manual=False,now=None):
+def grant_early_listen(q,d,station_row,now):
+    """Caller holds station lock and is the author; never retroactively grant."""
+    row=q("select episode,station from drops where id=:d",d=d)
+    check(row and row[0]["station"]==station_row["id"] and row[0]["episode"] is None,
+          "Only a queued recording can be shared before broadcast",409)
+    active=q("select expires from queued_listens where drop_id=:d and expires>:at",d=d,at=now)
+    if active:
+        return {"enabled":True,"expires":active[0]["expires"]}
+    occupied={r["day"] for r in q("select day from episodes where station=:s",s=station_row["id"])}
+    deadline=next_broadcast_slot(station_row,occupied,datetime.fromtimestamp(now,timezone.utc))["at"]
+    q("""insert into queued_listens(drop_id,permission_id,granted,expires) values(:d,:p,:at,:exp)
+          on conflict(drop_id) do update set permission_id=excluded.permission_id,granted=excluded.granted,expires=excluded.expires""",
+      d=d,p=uid(),at=now,exp=deadline)
+    return {"enabled":True,"expires":deadline}
+
+
+class EarlyListenSetting(BaseModel):
+    model_config={"extra":"forbid"}
+    enabled:StrictBool
+
+
+@app.post("/drops/{d}/early-listen")
+def early_listen_setting(d:str,data:EarlyListenSetting,u=User):
+    with transaction() as q:
+        rows=q("select station from drops where id=:d and author=:u",d=d,u=u)
+        check(rows)
+        sid=rows[0]["station"];lock_station(q,sid)
+        station_row=member(q,sid,u)
+        check(q("select 1 from drops where id=:d and author=:u and station=:s",d=d,u=u,s=sid))
+        if not data.enabled:
+            q("delete from queued_listens where drop_id=:d",d=d)
+            return {"enabled":False,"expires":None}
+        return grant_early_listen(q,d,station_row,time.time())
+
+
+def broadcast_receipt(q,sid,day,eid,outcome,instant=None):
+    """Explicit queue outcome under the same lock as daily uniqueness."""
+    row=q("select status from episodes where id=:e",e=eid) if eid else []
+    pending=q("select count(*) as n from drops where station=:s and episode is null",s=sid)[0]["n"]
+    station_row=q("select * from stations where id=:s",s=sid)[0]
+    occupied={r["day"] for r in q("select day from episodes where station=:s",s=sid)}
+    return {"id":eid,"outcome":outcome,"status":row[0]["status"] if row else None,
+            "day":day,"pending":pending,"next_broadcast":next_broadcast_slot(station_row,occupied,instant)}
+
+
+def queue(q,s,manual=False,now=None,receipt=False):
     sid=s["id"]
     lock_station(q,sid)
     # Read schedule after the lock; a concurrent settings edit cannot queue
     # against stale timezone or alarm values.
     rows=q("select * from stations where id=:s",s=sid)
     if not rows:return
-    day,cutoff=due_broadcast(rows[0],manual,now)
+    instant=now if now is not None else datetime.now(timezone.utc)
+    day,cutoff=due_broadcast(rows[0],manual,instant)
+    result=lambda eid,outcome:broadcast_receipt(q,sid,day,eid,outcome,instant) if receipt else eid
     rows=q("select id,status from episodes where station=:s and day=:day",s=sid,day=day)
     if rows:
         if manual and rows[0]["status"]=="failed":
             q("update episodes set attempts=0,status='queued',lease=0,revision=revision+1 where id=:e",e=rows[0]["id"])
-        return rows[0]["id"]
+            return result(rows[0]["id"],"retried")
+        return result(rows[0]["id"],"reused")
     if not q("select id from drops where station=:s and episode is null and created<=:cutoff limit 1",s=sid,cutoff=cutoff):
-        return
+        return result(None,"empty")
     e=uid()
     if q("insert into episodes values (:e,:s,:day,'queued',null,'[]',0,0,1,0,0,0) on conflict do nothing returning id",e=e,s=sid,day=day):
         q("update drops set episode=:e where id in (select id from drops where station=:s and episode is null and created<=:cutoff order by created,id limit :n)",s=sid,e=e,cutoff=cutoff,n=MAX_EPISODE_CLIPS)
-        return e
-    return q("select id from episodes where station=:s and day=:day",s=sid,day=day)[0]["id"]
+        # Early listening stops at assignment, even before the worker renders.
+        q("delete from queued_listens where drop_id in (select id from drops where episode=:e)",e=e)
+        return result(e,"created")
+    existing=q("select id from episodes where station=:s and day=:day",s=sid,day=day)[0]["id"]
+    return result(existing,"reused")
 
 
 def schedule_due(q, now=None):
@@ -958,9 +1037,9 @@ def scheduler_wake(request: Request, payload: dict):
 
 
 @app.post("/stations/{s}/episodes")
-def broadcast(s: str, u=User):
+def broadcast(s: str, receipt:bool=False, u=User):
     with transaction() as q:
-        return queue(q, member(q, s, u, True), True)
+        return queue(q, member(q, s, u, True), True, receipt=receipt)
 
 
 @app.post("/episodes/{e}/retry")
@@ -1728,6 +1807,35 @@ def listen(e: str, u=User):
             u=u,
             e=e,
         )
+
+
+@app.get("/audio/drop/{d}")
+def queued_drop_audio(d:str,u=User):
+    def authorized(q):
+        rows=q("""select d.audio,d.author,d.station,l.permission_id,l.expires from drops d
+             join members a on a.station=d.station and a.person=d.author
+             left join queued_listens l on l.drop_id=d.id
+             where d.id=:d and d.episode is null""",d=d)
+        check(rows and rows[0]["audio"])
+        row=rows[0];member(q,row["station"],u)
+        if row["author"]==u:return (row["audio"],"author")
+        check(row["permission_id"] and row["expires"]>time.time())
+        return (row["audio"],row["permission_id"])
+    with transaction(write=False) as q:
+        grant=authorized(q)
+    try:pcm=obj(grant[0])
+    except FileNotFoundError:raise HTTPException(404,"Recording unavailable") from None
+    # Stored normalized mono signed 16-bit PCM, not an arbitrary upload.
+    check(4800<=len(pcm)<=48000*60.1 and len(pcm)%2==0,"Recording unavailable",409)
+    # No transcoder, provider, newly stored audio or source-object key exposure.
+    wav=io.BytesIO()
+    with wave.open(wav,"wb") as f:
+        f.setnchannels(1);f.setsampwidth(2);f.setframerate(24000);f.writeframes(pcm)
+    with transaction(write=False) as q:
+        # Late revocation, cutoff, membership removal, assignment, deletion or
+        # revoke/regrant can never release the bytes from an obsolete grant.
+        check(authorized(q)==grant)
+    return Response(wav.getvalue(),media_type="audio/wav")
 
 
 @app.get("/audio/{key}")

@@ -28,7 +28,7 @@ test("visible real button press/settle, physical plunger, async status, host dis
   // clicks until the result is known. Do not invent success text.
   let requests=0,release!:()=>void;
   const gate=new Promise<void>(resolve=>release=resolve);
-  await page.route("**/stations/*/episodes",async route=>{
+  await page.route("**/stations/*/episodes*",async route=>{
     if(route.request().method()!=="POST")return route.continue();
     requests++;await gate;await route.continue();
   });

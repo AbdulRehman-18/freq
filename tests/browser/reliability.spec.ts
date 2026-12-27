@@ -97,7 +97,7 @@ test("archive exposes an older failed cassette and retries its exact episode ID"
   await page.route("**/episodes/"+fake+"/retry",r=>{
     retries++;return r.fulfill({json:fake});
   });
-  await page.route("**/stations/*/episodes",r=>{if(r.request().method()==="POST")ordinary++;return r.continue();});
+  await page.route("**/stations/*/episodes*",r=>{if(r.request().method()==="POST")ordinary++;return r.continue();});
   await page.goto(origin);await expect(ui(page,"speaker")).toHaveText("Mum");
   await ui(page,"archive").click();
   await expect(page.getByText("Unfinished broadcasts",{exact:true})).toBeVisible();

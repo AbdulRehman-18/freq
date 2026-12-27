@@ -18,10 +18,11 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 | --- | --- |
 | **Your station** | Set a private FM frequency, daily broadcast time, time zone and language. Invite family with expiring, limited-use links. |
 | **Voice drops** | Record up to 60 seconds, see a live meter, preview and explicitly share. AI processing is optional and off by default. |
-| **Daily broadcast** | Combine original voices with available captions and spoken host transitions. Broadcast now or retry an unfinished cassette. |
+| **Daily broadcast** | One cassette per station-local day, combining original voices with available captions and host transitions. Clear next-slot and confirmed queue receipts; late drops are never lost or rebroadcast automatically. |
+| **Listen early** | An author may explicitly let current station members listen to a queued original voice before its broadcast. Off by default; author preview, revoke and expiry work without AI. |
 | **Private replies** | Reply to a particular speaker and timestamp, visible only to the sender and recipient. |
 | **Together, live** | Family, archive and recipient-only reply updates arrive through private signals when enabled; secure foreground polling recovers missed updates. |
-| **Cassette archive** | Revisit past episodes, seek or skip segments, select available captions and restore listening position without autoplay. |
+| **Cassette archive** | Revisit past episodes, seek or skip segments, select available captions and restore listening position without autoplay. A new cassette is offered without interrupting a deliberately loaded older show. |
 | **Memory Finder** | Find an author-opted-in story by words or meaning, filter reviewed topics and jump to its original cassette timestamp. |
 | **Private notes** | Write a note for your own recording, or explicitly request a Dictate draft from a clip up to 30 seconds; review, edit and save it privately. |
 | **Family letters** | Scan one handwritten recipe or letter, review its private OCR draft, and share only the corrected text with your station if you choose. |
@@ -172,9 +173,9 @@ See [native clients](docs/NATIVE-CLIENTS.md) for installation, microphone permis
 <summary><b>Deploy with Supabase + Render Free</b></summary>
 
 1. Configure the dedicated Supabase Auth project, custom SMTP and code-only **Confirm sign up** and **Magic link** templates with `{{ .Token }}`; set the exact HTTPS redirect origin.
-2. Keep the existing private `freq` Storage bucket. This release requires **schema v6**, with 16 RLS-protected server-only tables. Follow the ledger in order: [v2→v3](scripts/sql/memory-v3.sql), [v3→v4](scripts/sql/private-notes-v4.sql), [v4→v5](scripts/sql/family-letters-v5.sql), [v5→v6](scripts/sql/localized-drops-v6.sql), skipping already-completed versions. Coordinate backup, idle maintenance and the matching deploy. No backfill or silent migration; old runtimes cannot restart against newer schemas. [Deployment gate](docs/RENDER.md#phase-6e-localized-recordings-migration).
+2. Keep the existing private `freq` Storage bucket. This release requires **schema v7**, with 17 RLS-protected server-only tables. Follow the ledger in order: [v2→v3](scripts/sql/memory-v3.sql), [v3→v4](scripts/sql/private-notes-v4.sql), [v4→v5](scripts/sql/family-letters-v5.sql), [v5→v6](scripts/sql/localized-drops-v6.sql), [v6→v7](scripts/sql/queued-listens-v7.sql), skipping already-completed versions. Coordinate backup, idle maintenance and the matching deploy. No backfill or silent migration; old runtimes cannot restart against newer schemas. [Deployment gate](docs/RENDER.md#phase-6h3-queued-voices-v7-migration).
 3. Deploy the reviewed `dist/` to one Docker web service; [the supervisor](scripts/serve-render.py) starts one API and one bounded episode worker. Configure runtime Secret Files, not client variables or committed keys.
-4. Optional: on schema v3, v4, v5 or v6, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). The app safely falls back to polling until installation is verified.
+4. Optional: on schema v3 through v7, install [private Realtime](docs/RENDER.md#phase-6b-private-realtime-optional). On v7 rerun the reviewed Realtime installer to add the ninth private refresh trigger; polling remains available until verified.
 5. Optional: configure the [reviewed dedicated Voice Agents deployment](docs/RENDER.md#phase-6f-optional-story-coach) separately (no new DB migration or public socket). Leave disabled if unavailable.
 6. Optional: use the [Cowork editorial review handoff](docs/RENDER.md#phase-6g-optional-cowork-editorial-review); the separate fictional CLI path is disabled unless independently reviewed and configured. No CLI is installed in the standard container.
 6. Optional: install the [due-work SQL](scripts/sql/supabase-cron.sql), create a distinct signing key in Vault and the separate runtime `freq-scheduler.key` Secret File, verify the deployed endpoint, then activate one Cron job.
@@ -224,7 +225,7 @@ The Phase 6H2 TypeScript bundle was emitted through Bun and reproduced byte-for-
 
 </details>
 
-**Remaining gates:** actual hosted v6, separate Cowork entitlement/live synthetic verification, and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
+**Remaining gates:** actual hosted v7, separate Cowork entitlement/live synthetic verification, and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
 
 ---
 

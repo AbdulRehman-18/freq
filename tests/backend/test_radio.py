@@ -1700,3 +1700,124 @@ def test_cowork_preflight_transport_uses_fixed_host_headers_no_redirect(monkeypa
     monkeypatch.setattr(editorial.httpx,"stream",stream)
     assert editorial._read(cfg,"/v2/agents/fixture")=={"agentTypes":["cowork_agent"]}
     assert len(calls)==1
+
+
+def share_queued_fixture(client, base, *, early=False, request_id=None):
+    response=client.post(base+"/drops",files={"audio":("fixture.mp3",sample,"audio/mpeg")},
+                         data={"request_id":request_id or uuid4().hex,"consent":"false","early_listen":str(early)})
+    assert response.is_success,response.text
+    return response.json()
+
+
+def test_queued_listen_requires_author_opt_in_and_current_station_membership():
+    import io,wave
+    owner,guest,outsider=account(),account(),account()
+    sid=station(owner);base="/stations/"+sid;join(owner,sid,guest)
+    req=uuid4().hex
+    withheld=share_queued_fixture(owner,base,request_id=req)
+    # Retrying an already successful upload never changes its privacy decision.
+    assert share_queued_fixture(owner,base,early=True,request_id=req)==withheld
+    shared=share_queued_fixture(guest,base,early=True)
+    selected=lambda c:next(x for x in c.get("/state").json()["stations"] if x["id"]==sid)
+    for listener in (owner,guest):
+        st=selected(listener);assert st["pending"]==2
+        assert {p["id"] for p in st["early_listens"]}=={shared}
+        assert all(set(x)=={"id","author","name","created","expires"} for x in st["early_listens"])
+    assert selected(owner)["drops"][0]["early_listen_expires"] is None
+    assert selected(guest)["drops"][0]["early_listen_expires"]>api.time.time()
+    assert guest.get("/audio/drop/"+withheld).status_code==403
+    assert outsider.get("/audio/drop/"+shared).status_code==403
+    assert not any(x["id"]==sid for x in outsider.get("/state").json()["stations"])
+    for who,d in ((owner,withheld),(owner,shared),(guest,shared)):
+        r=who.get("/audio/drop/"+d);assert r.is_success and r.headers["content-type"]=="audio/wav"
+        assert r.headers["cache-control"]=="private, no-store"
+        with wave.open(io.BytesIO(r.content),"rb") as f:
+            assert (f.getnchannels(),f.getsampwidth(),f.getframerate())==(1,2,24000)
+            assert f.getnframes()>2400
+    assert guest.post("/drops/"+withheld+"/early-listen",json={"enabled":True}).status_code==403
+    assert owner.post("/drops/"+withheld+"/early-listen",json={"enabled":"true"}).status_code==422
+    grant=owner.post("/drops/"+withheld+"/early-listen",json={"enabled":True}).json()
+    assert grant["enabled"] and grant["expires"]==selected(owner)["next_broadcast"]["at"]
+    assert owner.post("/drops/"+withheld+"/early-listen",json={"enabled":True}).json()==grant
+    assert guest.get("/audio/drop/"+withheld).is_success
+    assert owner.post("/drops/"+withheld+"/early-listen",json={"enabled":False}).json()=={"enabled":False,"expires":None}
+    assert guest.get("/audio/drop/"+withheld).status_code==403
+    assert owner.get("/audio/drop/"+withheld).is_success
+    assert guest.delete("/drops/"+shared).is_success
+    assert owner.get("/audio/drop/"+shared).status_code==403
+    assert not selected(owner)["early_listens"]
+    # No unsafe leftover jobs for later worker tests.
+    assert owner.delete("/drops/"+withheld).is_success
+
+
+def test_queued_listen_expiry_revoke_regrant_and_removal_during_storage_fetch(monkeypatch):
+    owner,guest=account(),account();sid=station(owner);base="/stations/"+sid;join(owner,sid,guest)
+    d=share_queued_fixture(owner,base,early=True)
+    with api.transaction() as q:
+        key=q("select audio from drops where id=:d",d=d)[0]["audio"]
+        q("update queued_listens set granted=:g,expires=:e where drop_id=:d",g=api.time.time()-20,e=api.time.time()-1,d=d)
+    current=lambda c:next(x for x in c.get("/state").json()["stations"] if x["id"]==sid)
+    assert not current(guest)["early_listens"] and guest.get("/audio/drop/"+d).status_code==403
+    assert owner.get("/audio/drop/"+d).is_success
+    assert owner.post("/drops/"+d+"/early-listen",json={"enabled":True}).is_success
+    real=api.obj;fired=[]
+    def revoke_then_regrant(k,method="GET",data=None):
+        cached=real(k,method,data)
+        if k==key and method=="GET" and not fired:
+            fired.append(True)
+            assert owner.post("/drops/"+d+"/early-listen",json={"enabled":False}).is_success
+            assert owner.post("/drops/"+d+"/early-listen",json={"enabled":True}).is_success
+        return cached
+    monkeypatch.setattr(api,"obj",revoke_then_regrant)
+    assert guest.get("/audio/drop/"+d).status_code==403 and fired==[True]
+    monkeypatch.setattr(api,"obj",real);assert guest.get("/audio/drop/"+d).is_success
+    member_id=guest.get("/state").json()["id"]
+    def remove_during_fetch(k,method="GET",data=None):
+        cached=real(k,method,data)
+        if k==key and method=="GET":assert owner.delete(base+"/members/"+member_id).is_success
+        return cached
+    monkeypatch.setattr(api,"obj",remove_during_fetch)
+    assert guest.get("/audio/drop/"+d).status_code==403
+    monkeypatch.setattr(api,"obj",real);assert owner.get("/audio/drop/"+d).is_success
+    assert owner.delete("/drops/"+d).is_success
+
+
+def test_structured_broadcast_receipt_preserves_daily_snapshot_and_ends_early_listen(monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    owner,guest=account(),account();sid=station(owner);base="/stations/"+sid;join(owner,sid,guest)
+    calls=[];monkeypatch.setattr(worker,"call",lambda *a,**kw:calls.append(a) or {})
+    empty=owner.post(base+"/episodes?receipt=true",json={}).json();assert empty["outcome"]=="empty" and empty["id"] is None
+    first=share_queued_fixture(guest,base,early=True)
+    assert guest.post(base+"/episodes?receipt=true",json={}).status_code==403
+    made=owner.post(base+"/episodes?receipt=true",json={}).json();eid=made["id"]
+    assert made["outcome"]=="created" and made["status"]=="queued" and made["pending"]==0
+    assert owner.get("/audio/drop/"+first).status_code==403 # assigned, not just ready
+    worker.produce(claim_fixture(eid));before=owner.get("/audio/"+eid).content
+    late=share_queued_fixture(owner,base,early=True);assert guest.get("/audio/drop/"+late).is_success
+    reused=owner.post(base+"/episodes?receipt=true",json={}).json()
+    assert reused["id"]==eid and reused["outcome"]=="reused" and reused["status"]=="ready" and reused["pending"]==1
+    assert reused["next_broadcast"]["day"]>reused["day"]
+    assert owner.post(base+"/episodes",json={}).json()==eid # legacy client contract
+    assert guest.get("/audio/"+eid).content==before
+    private_reply=guest.post("/segments/"+first+"/replies",files={"audio":("fixture.mp3",sample,"audio/mpeg")},data={"request_id":uuid4().hex,"early_listen":"true"})
+    assert private_reply.status_code==422
+    with api.transaction() as q:
+        st=q("select * from stations where id=:s",s=sid)[0]
+        available=datetime.fromtimestamp(reused["next_broadcast"]["at"],timezone.utc)+timedelta(seconds=1)
+        second=api.queue(q,st,now=available)
+        assert second!=eid and not q("select 1 from queued_listens where drop_id=:d",d=late)
+    assert guest.get("/audio/drop/"+late).status_code==403
+    worker.produce(claim_fixture(second));assert guest.get("/audio/"+second).is_success
+    assert [p["id"] for p in api.json.loads(guest.get("/episodes/"+second).json()["manifest"]) if p["author"]]==[late]
+    assert guest.get("/audio/"+eid).content==before and not calls
+
+
+def test_queued_permission_ends_when_station_schedule_changes():
+    owner,guest=account(),account();sid=station(owner);base="/stations/"+sid;join(owner,sid,guest)
+    d=share_queued_fixture(guest,base,early=True)
+    assert owner.get("/audio/drop/"+d).is_success
+    assert owner.post(base+"/settings",json=dict(name="New fixture name",freq=99.9,zone="UTC",alarm="00:00",lang="hi-IN")).is_success
+    assert owner.get("/audio/drop/"+d).is_success
+    assert owner.post(base+"/settings",json=dict(name="New fixture name",freq=99.9,zone="UTC",alarm="20:00",lang="hi-IN")).is_success
+    assert owner.get("/audio/drop/"+d).status_code==403
+    assert guest.get("/audio/drop/"+d).is_success and guest.delete("/drops/"+d).is_success

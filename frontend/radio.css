@@ -1140,3 +1140,24 @@ dialog.freq-guide-layer::backdrop{background:transparent;backdrop-filter:none}
 @media(max-width:350px){.freq-guide-card{padding-inline:12px}.freq-guide-heading{font-size:17px}.freq-guide-copy{font-size:12.5px}.freq-guide-progress{gap:4px}}
 @media(prefers-reduced-transparency:reduce){.freq-guide-card{-webkit-backdrop-filter:none;backdrop-filter:none;background:#201f1d}}
 @media(prefers-reduced-motion:reduce){.freq-guide-card button,.freq-guide-progress span{transition:none!important}}
+
+/* Queued voices only appear when real contributions are pending. Keep the
+   approved radio and cassette intact; the native sheet holds one preview. */
+.root [data-ui=schedule-meta]{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:0;overflow-wrap:anywhere}
+.root .queue-link{display:flex;align-items:center;gap:5px;min-height:44px;color:var(--orange);padding:0;font:650 12px/1.2 Inter,system-ui,sans-serif;white-space:normal;text-align:left}
+.root .new-cassette-notice{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 10px;padding:0 2px;color:#e0c4a5;font-size:11px}
+.root .new-cassette-notice[hidden]{display:none!important}
+.root .new-cassette-open{min-height:44px;display:flex;align-items:center;gap:6px;color:var(--orange);font:650 12px Inter,system-ui,sans-serif;padding:0 2px}
+.root .queued-slot{padding:10px 12px;border-left:2px solid var(--orange);background:#171513;border-radius:9px;color:#edc49e;font-weight:600;overflow-wrap:anywhere}
+.root .queued-contributors{font-size:12px;line-height:1.4;color:#bcb4a8;overflow-wrap:anywhere;margin:0}
+.root .queued-contributors[hidden]{display:none!important}
+.root .queued-list{display:grid;gap:8px;min-width:0}
+.root .queued-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid #35312b;border-radius:13px;background:#161513;min-width:0}
+.root .queued-copy{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.root .queued-copy small,.root .queued-own-actions small{font-size:12px;color:#c2bbb1;line-height:1.4}
+.root .queued-listen{min-height:44px;flex:none;display:flex;align-items:center;gap:6px;padding:9px 12px}
+.root .queued-playing:empty{display:none}
+.root .queued-playing{color:#ffb679;overflow-wrap:anywhere;font-size:12px}
+.root [data-ui=queued-player]{width:100%;min-height:44px}
+.root .queued-own-actions{display:grid;gap:8px;padding:10px;border:1px solid #38312a;border-radius:12px}
+.root .queued-own-actions button{min-height:44px}
