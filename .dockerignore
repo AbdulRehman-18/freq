@@ -38,6 +38,7 @@ radio/assets/*
 !radio/assets/*.woff2
 !radio/assets/*-license.txt
 !radio/assets/freq-app-icon.svg
+!radio/assets/reviewer-sample.25e27cfc8ee4.mp3
 !radio/assets/voice-coach-worklet.js
 
 # The three separately illustrated fictional voices only (no device imagery).

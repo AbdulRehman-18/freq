@@ -1,4 +1,5 @@
 import {VoiceCoach} from "./voice-coach";
+import {isReviewerPreview, memoryPreferences, reviewerState, reviewerAudio, SAMPLE_EPISODE} from "./reviewer-demo";
 import {GuidedTour,guideScopeKey,parseGuideProgress,serializeGuideProgress,type GuideProgress,type GuideStep} from "./guided-tour";
 import {
   Radio,
@@ -120,6 +121,15 @@ function date(day: string) {
     year: "numeric",
   });
 }
+const reviewerPreview=isReviewerPreview(location);
+if(reviewerPreview)window.addEventListener("hashchange",()=>{
+  // A pasted invitation added to an already-open sample may be a same-document
+  // hash navigation. Leave the isolated sample before handling any invite/auth.
+  if(!location.hash)return;
+  const url=new URL(location.href);url.searchParams.delete("demo");
+  location.replace(url.pathname+url.search+url.hash);
+});
+const appStorage:Pick<Storage,"getItem"|"setItem"|"removeItem">=reviewerPreview?memoryPreferences():window.localStorage;
 let auth: SupabaseClient | undefined;
 let aiConfigured:boolean|undefined;
 let realtimeConfigured=false;
@@ -139,9 +149,19 @@ async function api(
   body?: FormData | object,
   method = body ? "POST" : "GET",
 ) {
+  if(reviewerPreview){
+    // Never fall through to the real API; the only network asset is a fixed
+    // public fictional recording, fetched without authentication or cookies.
+    if(method==="GET"&&path==="state")return reviewerState() as State;
+    if(method==="GET"&&path==="audio/"+SAMPLE_EPISODE){
+      try{return await reviewerAudio();}catch{throw new ApiError("Sample audio unavailable. Tap Play to retry.",503);}
+    }
+    if(method==="POST"&&path==="episodes/"+SAMPLE_EPISODE+"/listen")return null;
+    throw new ApiError("This sample is read-only. Open your private station to use this feature.",403);
+  }
   const token = auth
     ? (await auth.auth.getSession()).data.session?.access_token
-    : localStorage.freqToken;
+    : appStorage.getItem("freqToken");
   if (!token) throw new ApiError("Sign in to continue",401);
   const multipart = body instanceof FormData;
   let r:Response;
@@ -319,20 +339,20 @@ function language(value = "en-IN") {
   n.value = value;
   return n;
 }
-let preferredCaption=localStorage.getItem("freqCaptionLanguage")||"";
+let preferredCaption=appStorage.getItem("freqCaptionLanguage")||"";
 if(!isLanguage(preferredCaption))preferredCaption="";
 let captionLanguage=preferredCaption||"en-IN";
 const langTabs=el("div","","language-tabs");
 const captionSelect=language(captionLanguage);captionSelect.setAttribute("aria-label","Caption language");
 const captionAvailability=el("small","","caption-availability");captionAvailability.setAttribute("aria-live","polite");
-captionSelect.addEventListener("change",()=>{captionLanguage=preferredCaption=captionSelect.value;localStorage.setItem("freqCaptionLanguage",preferredCaption);update();});
+captionSelect.addEventListener("change",()=>{captionLanguage=preferredCaption=captionSelect.value;appStorage.setItem("freqCaptionLanguage",preferredCaption);update();});
 langTabs.append(field("Caption language",captionSelect),captionAvailability);
 ui("transcript").prepend(langTabs);
 let captionOptionSignature="";
 let data: State = {id:"",name:"",stations:[],replies:[]},
   s: Station | undefined,
   ep: Episode | undefined,
-  sid = localStorage.station || "",
+  sid = appStorage.getItem("station") || "",
   eid = "",
   key = "",
   loaded = false,
@@ -445,7 +465,7 @@ function attachSheetGrip(handle:HTMLElement){
 function select(id: string, e = "", t = 0) {
   cancelPendingPlayback();
   persistResume(true);
-  localStorage.station = sid = id;
+  appStorage.setItem("station",sid=id);
   eid = e;
   root.dataset.mode = e ? "broadcast" : "home";
   close(true);
@@ -480,6 +500,7 @@ button("cc").onclick = () => {
   const visible = root.dataset.captions !== "true";
   root.dataset.captions = String(visible);
   button("cc").setAttribute("aria-pressed", String(visible));
+  if(reviewerPreview&&visible)requestAnimationFrame(()=>ui("transcript").scrollIntoView({block:"nearest",behavior:reducedMotion()?"auto":"smooth"}));
 };
 dialog.oncancel = (e) => {
   e.preventDefault();
@@ -869,7 +890,7 @@ function slotText(slot:BroadcastSlot|undefined,zone:string){
 function editionLabel(e:{day:string;edition?:number}){return date(e.day)+(e.edition?" · Show "+e.edition:"");}
 function renderSchedule(){
   const alarm=ui("alarm"),slot=s?.next_broadcast;
-  const description=!s?"No station selected":busy()?"Preparing broadcast…":latestStatus()==="failed"?"Broadcast needs a retry":
+  const description=reviewerPreview?"Sample cassette · no scheduled broadcast":!s?"No station selected":busy()?"Preparing broadcast…":latestStatus()==="failed"?"Broadcast needs a retry":
     validSlot(slot)?"Next slot · "+(s.pending?new Date(slot.day+"T12:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",timeZone:"UTC"})+" · ":"")+slot.local_time+" · "+s.zone:"Daily broadcast at "+s.alarm+" · "+s.zone;
   const remaining=s&&!busy()&&latestStatus()!=="failed"&&validSlot(slot)?timeRemaining(slot.at,serverTime()):"";
   const signature=description+"|"+remaining;
@@ -887,7 +908,7 @@ function render(jump?: number) {
   if(jump===undefined&&priorEpisode&&s?.id===priorStation&&!eid&&latest?.id!==priorEpisode.id&&ready.some(e=>e.id===priorEpisode.id)&&(!audio.paused||!!playRequested))eid=priorEpisode.id;
   ep = ready.find((e) => e.id === eid) || latest;
   ui("profile").textContent = initial(data.name);
-  ui("station").textContent = s ? "PRIVATE STATION" : "CHOOSE STATION";
+  ui("station").textContent = reviewerPreview ? "SAMPLE STATION" : s ? "PRIVATE STATION" : "CHOOSE STATION";
   ui("station").ariaLabel = s ? "Choose station · " + s.name : "Choose or create a station";
   ui("station").title = s ? s.name + " · choose station" : "Choose a station";
   ui("members").replaceChildren(memberGlyph());
@@ -934,11 +955,11 @@ function render(jump?: number) {
     s?.pending?"Broadcast now":s?.episodes[0]?.status === "failed" ? "Retry broadcast" : s?.today_broadcast?.status==="ready"?"Today's cassette":"Broadcast now";
   digits(s?.freq || "");
   ui("lcd-station").textContent = s?.name || "Choose a station";
-  ui("schedule-title").replaceChildren(el("span",busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
+  ui("schedule-title").replaceChildren(el("span",reviewerPreview?"Sample broadcast":busy() ? "Broadcast in progress" : "Tonight’s broadcast","schedule-title-text"));
   root.dataset.broadcastBusy = String(busy());
   const meta=ui("schedule-meta");
   meta.setAttribute("aria-live","polite");
-  const status=s?latestStatus()==="queued"?"Waiting for the broadcast worker":
+  const status=reviewerPreview?"Two fictional voices · sample playback":s?latestStatus()==="queued"?"Waiting for the broadcast worker":
     latestStatus()==="working"?"Preparing voice drops and available narration":
     latestStatus()==="failed"?"Couldn’t finish this cassette. Retry when ready.":
     s.pending?s.pending+" recording"+(s.pending===1?"":"s")+" queued":
@@ -1043,6 +1064,10 @@ async function remove(path: string, question: string, title: string) {
   panel(title);
 }
 function panel(title: string, back=false) {
+  // All recording, permissions, provider and account mutations are blocked
+  // before the normal panel dispatcher can open their controls.
+  const sampleBlocked=reviewerPreview&&!["Stations","Members","Member contributions","Cassettes","Inbox","Quick guide"].includes(title);
+  if(sampleBlocked)title="Sample preview";
   if(activeGuide)stopGuide();
   cancelPendingPlayback();
   const previous=dialog.open?dialog.dataset.sheet||"":"";
@@ -1105,6 +1130,14 @@ function panel(title: string, back=false) {
     const body=el("div","","settings-group");body.append(...nodes);group.append(body);
     return group;
   };
+  if(reviewerPreview){
+    append(el("p","SAMPLE STATION · fictional recordings. No account, uploads, or live Sarvam calls.","reviewer-panel-note"));
+    if(sampleBlocked){
+      say("To record a voice drop, send a private reply, invite family, or try AI features, open your own private station. Nothing is uploaded from this sample.");
+      const go=el("a","Open full FREQ.","primary reviewer-link");go.href="/";append(go);
+      item("Back to sample radio",()=>close(),Radio);return;
+    }
+  }
   if (title === "Stations") {
     say("Choose the private family frequency you want to listen to.");
     const stations=data.stations.map(st=>{
@@ -1334,7 +1367,7 @@ function panel(title: string, back=false) {
       append(entry);
     }
     if (owner) primary("Invite family", () => panel("Invite family"), UserPlus);
-    else item("Leave station",async()=>{
+    else if(!reviewerPreview)item("Leave station",async()=>{
       if(!s||owner||!confirm("Leave this station? Your recordings and private voice notes involving you in this station will be removed, affected shows rebuilt, and older invite links revoked."))return;
       const id=s.id;await api("stations/"+id+"/membership",undefined,"DELETE");await refresh();close(true);
       if(s)revealRadio();else showStationStart();
@@ -2501,6 +2534,12 @@ let signInEmail="", resendAfter=0;
 const connectionBanner=el("div","","connection-banner");
 connectionBanner.setAttribute("role","status");connectionBanner.hidden=true;
 root.insertBefore(connectionBanner,ui("header"));
+if(reviewerPreview){
+  const banner=el("aside","","reviewer-preview-banner");banner.setAttribute("aria-label","Read-only sample station");
+  const copy=el("div");copy.append(el("strong","Sample station"),el("small","Fictional voices · no sign-in or AI calls"));
+  const exit=el("a","Exit sample","reviewer-exit");exit.href="/";
+  banner.append(copy,exit);root.insertBefore(banner,ui("header"));
+}
 function connection(offline:boolean){
   connectionBanner.hidden=!offline;
   connectionBanner.textContent=offline?"Connection lost. Reconnecting…":"";
@@ -2591,7 +2630,7 @@ function attachStorySwipe(art:HTMLElement,onAdvance:(direction:number)=>void){
   art.onpointerup=e=>end(e);art.onpointercancel=e=>end(e,true);art.onlostpointercapture=e=>end(e,true);
 }
 function finishIntro(){
-  try{localStorage.setItem("freqIntroSeen","1");}catch{}
+  try{appStorage.setItem("freqIntroSeen","1");}catch{}
   showWelcome();
 }
 function showIntro(index=0){
@@ -2620,10 +2659,11 @@ function showIntro(index=0){
   const cta=action(index===storySteps.length-1?"Get started":"Next",()=>index===storySteps.length-1?finishIntro():showIntro(index+1),undefined,"primary story-cta");
   cta.append(icon(ChevronRight,20));
   footer.append(dots,el("p","A private station, just for your family.","intro-privacy"),cta);
+  if(mayOfferSample())footer.append(sampleEntry());
   content.append(footer);
 }
 function showSignedOut(){
-  let seen=false;try{seen=localStorage.getItem("freqIntroSeen")==="1";}catch{}
+  let seen=false;try{seen=appStorage.getItem("freqIntroSeen")==="1";}catch{}
   if(storedInvite()||seen)showWelcome();else showIntro();
 }
 let activeGuide:GuidedTour|undefined,guideLaunch=0;
@@ -2633,7 +2673,7 @@ function stopGuide(){
 }
 function tourSteps():GuideStep[]{
   return [
-    {target:ui("record"),title:"Make a voice drop",copy:"After the tour, record up to 60s and preview your voice before sharing."},
+    {target:ui("record"),title:"Make a voice drop",copy:reviewerPreview?"In your private station, record up to 60s and review before sharing. This sample never opens the mic.":"After the tour, record up to 60s and preview your voice before sharing."},
     {target:ui("dial"),title:"Tune your radio",copy:"Turn to tune between stations. Tap the dial to create or join one.",round:true},
     {target:ui("play"),title:"Listen to your family",copy:ep?"Play or pause your family’s broadcast. Host and captions vary by episode.":"Listen here once your first cassette is ready. Record to get started."},
     {target:ui("door"),title:"Revisit a cassette",copy:"Open your cassette archive and replay an earlier broadcast."},
@@ -2649,14 +2689,14 @@ async function launchGuide(mode:"fresh"|"resume"|"manual"){
   const valid=()=>launch===guideLaunch&&epoch===sessionEpoch&&data.id===identity&&s?.id===station&&root.dataset.session==="ready";
   if(!valid())return;
   let marker=guideMemory.get(memoryId);
-  try{if(key)marker=parseGuideProgress(localStorage.getItem(key))||marker;}catch{}
+  try{if(key)marker=parseGuideProgress(appStorage.getItem(key))||marker;}catch{}
   if(mode==="resume"&&marker?.kind!=="pending")return;
   if(mode==="fresh"&&(marker?.kind==="done"||marker?.kind==="skipped"))return;
   const start=mode==="manual"?0:marker?.kind==="pending"?marker.step:0;
   const save=(p:GuideProgress)=>{
     if(epoch!==sessionEpoch||data.id!==identity)return;
     guideMemory.set(memoryId,p);
-    try{if(key)localStorage.setItem(key,serializeGuideProgress(p));}catch{}
+    try{if(key)appStorage.setItem(key,serializeGuideProgress(p));}catch{}
   };
   // If the listener opened another sheet during sign-in, do not interrupt it.
   // Pending progress can resume on the next ready view/reload.
@@ -2711,7 +2751,7 @@ function sessionForm(target:HTMLElement,fields:HTMLElement[],label:string,submit
   target.append(node);return {node,err,go};
 }
 function storedInvite(){
-  try {return inviteCode(localStorage.getItem("invite")||"");}catch{return "";}
+  try {return inviteCode(appStorage.getItem("invite")||"");}catch{return "";}
 }
 function inviteCode(value:string){
   let raw=value.trim();
@@ -2727,11 +2767,17 @@ function showBoot(){
   if(root.dataset.session==="boot"&&sessionShell.querySelector('[data-ui="boot-wordmark"]'))return;
   shell("boot","Connecting…","", "",false);
 }
+function sampleEntry(){
+  const link=el("a","Listen to a sample station","reviewer-sample-entry");link.href="/?demo=sample";
+  link.setAttribute("aria-label","Listen to a sample station — no sign-in");return link;
+}
+function mayOfferSample(){return !reviewerPreview&&!storedInvite()&&!location.hash&&!location.search;}
 function showFailure(detail="Check your connection and try again."){
   const {content,copy}=shell("error","You’re off the air.",detail,"Unable to connect");
   const loss=el("div","","editorial-notice offline-art");loss.append(icon(Radio,28),el("strong","NO SIGNAL"),el("span","Let's get you connected."));
   content.insertBefore(loss,copy);
   shellActions(content).append(action("Try again",()=>init(),ChevronRight,"primary"));
+  if(mayOfferSample())content.append(sampleEntry());
 }
 function showWelcome(note=""){
   const invited=Boolean(storedInvite());
@@ -2751,6 +2797,7 @@ function showWelcome(note=""){
   });
   if(note)fields.err.textContent=note;
   content.append(el("p","New here? Verify your email to get started.","session-link-line"));
+  if(!invited&&mayOfferSample())content.append(sampleEntry());
 }
 function showEmailSent(){
   const {content,copy,top}=shell("email-sent","Check your inbox.","Copy the one-time code from your email and enter it here to sign in.","One more step");
@@ -2807,7 +2854,7 @@ function showDemoWelcome(){
   const {content,foot,copy}=shell("demo","Tune into something closer.","Explore a sample station with fictional voices. No hosted sign-in required.","Local demo");
   content.insertBefore(storyArt(1,true),copy);
   shellActions(content).append(action("Start demo",async()=>{
-    localStorage.removeItem("freqSignedOut");localStorage.freqToken=crypto.randomUUID();await enterAccount("demo:"+localStorage.freqToken);void launchGuide("fresh");
+    appStorage.removeItem("freqSignedOut");const token=crypto.randomUUID();appStorage.setItem("freqToken",token);await enterAccount("demo:"+token);void launchGuide("fresh");
   },Radio,"primary"));
   foot.replaceChildren(icon(Radio,16),el("span","The demo does not sign into a hosted account."));
 }
@@ -2841,7 +2888,7 @@ function showCreateStation(){
 }
 function showJoinStation(){
   const {content,top,copy}=shell("join","Join the family.","Use the private invitation your family shared. Joining never shares a recording automatically.","Join station");
-  addShellBack(top,()=>{if(data.stations.length){localStorage.removeItem("invite");resumeInviteError="";revealRadio();}else showStationStart();});
+  addShellBack(top,()=>{if(data.stations.length){appStorage.removeItem("invite");resumeInviteError="";revealRadio();}else showStationStart();});
   const ticket=el("div","","editorial-notice join-ticket"),badge=el("span","","notice-icon");badge.append(icon(UserPlus,24));
   const info=el("div");info.append(el("strong","Private invitation"),el("small",storedInvite()?"Invitation received · confirmed when you join":"Join with a link or code"));ticket.append(badge,info);content.insertBefore(ticket,copy.nextSibling);
   const display=input(data.name==="Listener"?"":data.name);display.maxLength=32;display.setAttribute("autocomplete","nickname");display.placeholder="Your name";
@@ -2854,14 +2901,14 @@ function showJoinStation(){
     await api("profile",form("name",display.value.trim()));
     const id=await api("invites/redeem",form("token",code));
     if(currentEpoch!==sessionEpoch)return;
-    localStorage.removeItem("invite");resumeInviteError="";
+    appStorage.removeItem("invite");resumeInviteError="";
     await finishStation(id);
   });
   if(resumeInviteError)f.err.textContent=resumeInviteError;
 }
 async function finishStation(id:string){
   const first=data.stations.length===0;
-  localStorage.station=sid=id;
+  appStorage.setItem("station",sid=id);
   try{await refresh();}
   catch{showFailure("Your station is ready. Reconnect to finish opening it.");return;}
   if(first)showFirstGuide();else revealRadio();
@@ -2878,7 +2925,7 @@ function showShellSignout(){
 }
 function resumeState(){
   try{
-    const r=JSON.parse(localStorage.getItem("freqResume")||"null");
+    const r=JSON.parse(appStorage.getItem("freqResume")||"null");
     if(r&&r.account===data.id&&typeof r.station==="string"&&typeof r.episode==="string"&&Number.isFinite(r.position)&&r.position>=0)return r as {account:string,station:string,episode:string,position:number,revision?:number};
   }catch{/* Storage unavailable or invalid. */}
   return undefined;
@@ -2888,8 +2935,8 @@ function persistResume(force=false){
   if(!force&&Date.now()-lastResumeWrite<3000)return;
   if(ep&&!loaded)return;
   try{
-    localStorage.setItem("freqResume",JSON.stringify({account:data.id,station:s.id,episode:ep?.id||"",revision:ep?.revision??0,position:Math.max(0,Math.min(audio.currentTime||0,duration()))}));
-    localStorage.station=s.id;lastResumeWrite=Date.now();
+    appStorage.setItem("freqResume",JSON.stringify({account:data.id,station:s.id,episode:ep?.id||"",revision:ep?.revision??0,position:Math.max(0,Math.min(audio.currentTime||0,duration()))}));
+    appStorage.setItem("station",s.id);lastResumeWrite=Date.now();
   }catch{/* Private mode storage can be unavailable. */}
 }
 audio.addEventListener("timeupdate",()=>persistResume());
@@ -2934,16 +2981,16 @@ async function signOutAccount(){
   try{
     if(auth){const {error}=await auth.auth.signOut({scope:"local"});if(error)throw new ApiError("Couldn't sign out securely. Try again.",error.status||503);}
     clearAccount();
-    for(const k of ["freqToken","station","freqResume","freqCaptionLanguage","invite"])localStorage.removeItem(k);
+    for(const k of ["freqToken","station","freqResume","freqCaptionLanguage","invite"])appStorage.removeItem(k);
     preferredCaption="";captionLanguage="en-IN";signInEmail="";resumeInviteError="";
     if(auth)showWelcome();
-    else{localStorage.setItem("freqSignedOut","1");showDemoWelcome();}
+    else{appStorage.setItem("freqSignedOut","1");showDemoWelcome();}
   }finally{shuttingDown=false;if(accountIdentity)resumeUpdates(true);}
 }
 let hostBackground=false,realtimeLive=false,channelGeneration=0,channelPending=false,retryStep=0,channelRetry=0;
 let activeChannel:{client:SupabaseClient;channel:RealtimeChannel}|undefined;
 let channelClose:Promise<unknown>=Promise.resolve();
-const canUpdate=()=>!!accountIdentity&&!shuttingDown&&!hostBackground&&!document.hidden&&navigator.onLine!==false&&root.dataset.session==="ready";
+const canUpdate=()=>!reviewerPreview&&!!accountIdentity&&!shuttingDown&&!hostBackground&&!document.hidden&&navigator.onLine!==false&&root.dataset.session==="ready";
 const refreshQueue=new RefreshQueue({now:()=>performance.now(),set:(fn,ms)=>window.setTimeout(fn,ms),clear:id=>window.clearTimeout(id)},canUpdate,async invalidated=>{
   const epoch=sessionEpoch;
   try{await refresh(invalidated,true);if(epoch===sessionEpoch&&canUpdate())connection(false);}
@@ -3013,20 +3060,20 @@ async function enterAccount(identity:string){
         try{
           const id=await api("invites/redeem",form("token",invite));
           if(epoch!==sessionEpoch)return;
-          localStorage.station=sid=id;localStorage.removeItem("invite");joined=true;
+          appStorage.setItem("station",sid=id);appStorage.removeItem("invite");joined=true;
           result=await api("state") as State;
         }catch(error){
           if(epoch!==sessionEpoch)return;
           resumeInviteError=error instanceof ApiError?error.message:"Could not accept the invitation. Try again when connected.";
           // Keep a transient failure for an explicit retry; revoked links may be replaced.
-          if(error instanceof ApiError&&error.status<500)localStorage.removeItem("invite");
+          if(error instanceof ApiError&&error.status<500)appStorage.removeItem("invite");
         }
       }
       if(epoch!==sessionEpoch)return;
       data=result;recordServerClock(result);
       if(!setupDone){setup();setupDone=true;}
       const saved=resumeState();
-      const selected=result.stations.find(st=>st.id===(joined?sid:saved?.station||localStorage.station))||result.stations[0];
+      const selected=result.stations.find(st=>st.id===(joined?sid:saved?.station||appStorage.getItem("station")))||result.stations[0];
       sid=selected?.id||"";eid="";
       const savedEpisode=!joined&&saved&&saved.station===sid?selected?.episodes.find(e=>e.id===saved.episode&&e.status==="ready"):undefined;
       if(savedEpisode)eid=savedEpisode.id;
@@ -3050,12 +3097,23 @@ async function enterAccount(identity:string){
 async function init(){
   clearAccount();const epoch=sessionEpoch;showBoot();
   try{
+    if(reviewerPreview){
+      root.dataset.reviewerPreview="true";aiConfigured=false;
+      await enterAccount("sample-listener");return;
+    }
+    // A mixed invitation or callback must stay on the ordinary account path,
+    // including after the SDK removes its hash/authorization code and reloads.
+    const currentUrl=new URL(location.href);
+    if(currentUrl.searchParams.getAll("demo").includes("sample")){
+      currentUrl.searchParams.delete("demo");
+      history.replaceState({},"",currentUrl.pathname+currentUrl.search+currentUrl.hash);
+    }
     // Invitation fragments contain no identity. Leave Supabase callback
     // fragments/authorization codes untouched; the SDK validates them.
     const hash=new URLSearchParams(location.hash.slice(1));
     if(hash.has("invite")){
       const code=inviteCode(hash.get("invite")||"");
-      if(code)localStorage.setItem("invite",code);
+      if(code)appStorage.setItem("invite",code);
       history.replaceState({}, "", location.pathname+location.search);
     }
     const response=await fetch("/config",{cache:"no-store",signal:AbortSignal.timeout(15000)});
@@ -3097,9 +3155,9 @@ async function init(){
       else showSignedOut();
     }else{
       if(mode!=="demo"||!local||config.url||config.key)throw new Error("Invalid local demo configuration");
-      if(localStorage.getItem("freqSignedOut")==="1"){showDemoWelcome();return;}
-      localStorage.freqToken ||= crypto.randomUUID();
-      await enterAccount("demo:"+localStorage.freqToken);
+      if(appStorage.getItem("freqSignedOut")==="1"){showDemoWelcome();return;}
+      const token=appStorage.getItem("freqToken")||crypto.randomUUID();appStorage.setItem("freqToken",token);
+      await enterAccount("demo:"+token);
     }
   }catch(error){
     if(epoch!==sessionEpoch)return;

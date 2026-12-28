@@ -47,6 +47,11 @@ style = root / "dist/assets" / style_refs[0].decode()
 assert hashlib.sha256(style.read_bytes()).hexdigest()[:12] == style.name.split(".")[1], "Critical CSS fingerprint mismatch"
 assert {p.name for p in style.parent.glob("*.css")} == {style.name}, "Unexpected stale static styles"
 assert {"dist/index.html", "dist/404.html", str(bundle.relative_to(root)), str(style.relative_to(root)), "radio/assets/freq-app-icon.svg", "radio/assets/voice-coach-worklet.js", "radio/assets/sarvam-voice-license.txt", "frontend/vendor/sarvam-voice/LICENSE.txt"} <= candidates
+sample = root / "radio/assets/reviewer-sample.25e27cfc8ee4.mp3"
+assert str(sample.relative_to(root)) in candidates and 0 < sample.stat().st_size <= 250_000, "Missing or oversized fictional sample"
+assert hashlib.sha256(sample.read_bytes()).hexdigest() == "25e27cfc8ee4363b6b7ab31c74150869adbe654cba51698df190687cd1591b26", "Fictional sample digest mismatch"
+assert "!" + str(sample.relative_to(root)) in (root / ".dockerignore").read_text().splitlines(), "Sample missing from explicit Docker allowlist"
+assert str(sample.name).encode() in bundle.read_bytes(), "Sample asset not referenced by current bundle"
 assert not any(name.startswith("radio/assets/concept/") for name in candidates), "Old reference raster crops must not be published"
 for p in (root/"frontend/radio.css",root/"frontend/web.ts",root/"frontend/hardware3d.ts",bundle):
     assert b"/fonts/concept/" not in p.read_bytes(), "Old raster hardware referenced by current release: " + p.name

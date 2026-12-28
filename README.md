@@ -8,9 +8,19 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 
 **Sarvam Year-End Hackathon 2026 · Resolution06: Call Family More**
 
-[Listen on the hosted preview](https://freq-gjhq.onrender.com/) · [Experience](#experience) · [Sarvam integration](#sarvam-integration) · [Architecture](#architecture) · [Privacy](#privacy) · [Run](#run) · [Evidence](#evidence)
+[Open FREQ.](https://freq-gjhq.onrender.com/) · [60-second reviewer path](#reviewer-path) · [Sarvam integration](#sarvam-integration) · [Architecture](#architecture) · [Privacy](#privacy) · [Run](#run) · [Evidence](#evidence)
 
-> **Status:** Working web experience with local and hosted Supabase modes. The Free hosted preview may take about a minute to wake; deployed code may lag main. Scheduled wake-up and private real-time updates are implemented; hosted Cron and Realtime activation/verification remain pending.
+> **Deployment checkpoint (28 December 2026):** hosted v8 (`cca041a`) was deployed after a verified database/media backup and restore rehearsal. HTTPS, schema 8, current JS, worker health and signed-out denial were verified; the existing signed due-work Cron job is active. Realtime is not enabled on this deployment (authorized polling works). Render Free can take about a minute to wake. The sample entry below is included in this source revision and requires the matching static deployment.
+
+## Reviewer path
+
+**Try without an email:** [Open the sample station](https://freq-gjhq.onrender.com/?demo=sample) (matching release required), or use `http://127.0.0.1:8000/?demo=sample` after [local setup](#run). This is the same interactive radio, with two existing fictional synthetic voices, not a mockup or a live AI run.
+
+1. Press **Play** to hear the 17-second sample cassette. Use **CC**, Next/Previous and the scrubber; tap Mum or Dad to jump to their actual contribution.
+2. Open **Archive** and load the cassette again. **Replies** illustrates the private inbox; sample mode is read-only and cannot record, invite, send, or run AI.
+3. Choose **Exit sample**, sign in by email code, create a station, and invite a second real account. Record a short voice drop, optionally consent to Sarvam processing, and **Broadcast now**. Hear the original recordings plus available narration, captions, and private timestamped replies. Additional same-day shows preserve the earlier cassette.
+
+The sample has no authentication, microphone access, backend data or provider calls; preferences exist only in memory. Its English captions match the original fictional fixtures. Real multi-account testing and live Sarvam evidence are documented [below](#evidence).
 
 ## Experience
 
@@ -190,10 +200,11 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | 76 distinct tests passed (66 ordinary + 10 disposable PostgreSQL v3–v8 checks in separate runs), including same-day edition concurrency and exact historical row preservation, recipient-only voice access, rejoin/revocation, migration/RLS and Realtime. v8 targeted cases repeated successfully after final named-insert cleanup. |
-| **Client** | TypeScript + 8 unit/control checks; 42 ordinary Chromium scenarios covered. The broad run passed 41 and caught a recording-button geometry regression; the corrected final bundle passed all 12 affected reruns. All eight guarded fake-provider journeys passed on the final bundle. Prior native source checks are separate. |
+| **Backend** | Fresh **76/76 passed** (including 10 disposable PostgreSQL migration/RLS/Realtime checks). Same-day edition concurrency, immutable historical cassettes, recipient-only voice access and membership revocation covered. |
+| **Client** | Fresh **44/44 ordinary Chromium scenarios** and 8/8 unit/control checks passed; TypeScript passed. Eight guarded provider-fixture cases were skipped in this ordinary run and passed at the preceding v8 checkpoint. Native source checks are separate. |
+| **Reviewer sample** | Actual WebGL radio playback, captions, segment seek, member contributions, archive and sample entry verified at 320/390/1440 pixels. Network guard and storage sentinel tests confirmed no real Auth, private API, provider requests, microphone calls or changes to normal session data; mixed invitation navigation correctly returns to ordinary sign-in and survives reload. |
 | **Synthetic end-to-end** | Distinct local users: two separate same-day cassettes, unchanged first manifest, member-specific timestamp navigation and terminal-Next prevention. Three accounts: recipient pills → simulated microphone → private delivery and playback, nonrecipient denied. Existing mocked-provider host/voice/record/reply and archive flows also passed. |
-| **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. Latest hosted scheduler and Realtime delivery not yet verified. |
+| **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. v8 deployment and restored due-work Cron activation verified on 28 Dec 2026; no new live provider calls, authenticated v8 production journey, or scheduled delivery smoke. Realtime is not enabled; foreground polling is the fallback. |
 
 <details>
 <summary><b>Test commands and reproducibility</b></summary>
