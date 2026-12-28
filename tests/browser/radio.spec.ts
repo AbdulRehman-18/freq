@@ -19,7 +19,7 @@ async function record(p: Page, reply = false) {
     p.locator("dialog").getByText("0:01", { exact: true }).last(),
   ).toBeVisible();
   await p.getByRole("button", { name: /Stop/ }).click();
-  await expect(p.locator("dialog audio")).toBeVisible();
+  await expect(p.locator("dialog .recording-preview-player")).toBeVisible();
   await btn(p, reply ? "Send privately" : "Share with station");
   await expect(p.locator("dialog")).not.toBeVisible();
 }
@@ -161,7 +161,7 @@ test("compact navigation, accessible sheets and consent with reduced motion", as
   await btn(page, "Start recording");
   await expect(page.getByText("0:01", { exact: true })).toBeVisible();
   await btn(page, "Stop");
-  await expect(page.locator("dialog audio")).toBeVisible();
+  await expect(page.locator("dialog .recording-preview-player")).toBeVisible();
   await expect(page.getByRole("checkbox", {name: /Allow Sarvam/})).not.toBeChecked();
   await page.keyboard.press("Escape");
   await expect(page.locator("dialog")).not.toBeVisible();
@@ -240,7 +240,7 @@ test("standalone host background stops microphone and retains the unshared previ
   await expect(page.getByText("0:01",{exact:true})).toBeVisible();
   await page.evaluate(()=>window.dispatchEvent(new Event("freq-host-hidden")));
   await expect(ui(page,"root")).toHaveAttribute("data-recording","false");
-  await expect(page.locator("dialog audio")).toBeVisible();
+  await expect(page.locator("dialog .recording-preview-player")).toBeVisible();
   await expect(page.getByRole("checkbox",{name:/Allow Sarvam/})).not.toBeChecked();
   await btn(page,"Discard");
   await expect(page.locator("dialog audio")).toHaveCount(0);
@@ -257,7 +257,7 @@ test("withdraw AI consent from the existing My recordings flow, with no live AI 
   await click(page,"record");await btn(page,"Start recording");
   await expect(page.locator("dialog").getByText("0:01",{exact:true}).last()).toBeVisible();
   await page.getByRole("button",{name:/Stop/}).click();
-  await expect(page.locator("dialog audio")).toBeVisible();
+  await expect(page.locator("dialog .recording-preview-player")).toBeVisible();
   const consent=page.getByRole("checkbox",{name:/Allow Sarvam/});
   await expect(consent).not.toBeChecked();await consent.check();
   await btn(page,"Share with station");

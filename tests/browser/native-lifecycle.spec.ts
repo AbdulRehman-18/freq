@@ -46,7 +46,7 @@ test("background cancels pending microphone; late permission cannot start or sto
   await expect(ui(page,"record")).toHaveAttribute("aria-pressed","true");
   await expect(page.getByText("0:01",{exact:true}).last()).toBeVisible();
   await hostHidden(page);
-  await expect(page.locator("dialog audio")).toBeVisible();
+  await expect(page.locator("dialog .recording-preview-player")).toBeVisible();
   expect(await page.evaluate(()=>(window as any).captureFixture.tracks[1][0].readyState)).toBe("ended");
   await expect(ui(page,"record")).toHaveAttribute("aria-pressed","false");
   await expect(page.getByRole("checkbox",{name:/Allow Sarvam/})).not.toBeChecked();

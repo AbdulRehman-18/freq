@@ -53,7 +53,7 @@ test("public sample plays real fictional cassette without auth, private storage,
  await ui(page,"archive").click();await expect(sheet(page).locator(".archive-tile")).toHaveCount(1);
  await proof(page,"sample-archive-390");
  await sheet(page).locator(".archive-tile").click();
- for(const id of ["record","settings"]){
+ for(const id of ["record","quick-record","settings"]){
   await ui(page,id).click();
   await expect(sheet(page).getByRole("heading",{name:"Sample preview"})).toBeVisible();
   await expect(sheet(page).getByRole("link",{name:"Open full FREQ."})).toHaveAttribute("href","/");

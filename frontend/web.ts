@@ -311,7 +311,7 @@ function timeZoneControl(saved?:string){
   if(!recognized){
     const option=new Option("Choose a time zone","",true,true);option.disabled=true;zone.add(option);
   }
-  zone.add(new Option("UTC (Coordinated Universal Time)","UTC"));
+  zone.add(new Option("UTC","UTC"));
   const groups=new Map<string,HTMLOptGroupElement>();
   for(const value of supportedTimeZones){
     if(value==="UTC")continue;
@@ -329,7 +329,8 @@ function timeZoneControl(saved?:string){
     ?"Device time zone unavailable. UTC is selected; you can change it."
     :"The daily broadcast follows the selected time zone.";
   note.textContent=text;
-  zone.addEventListener("change",()=>{note.textContent="The daily broadcast follows the selected time zone.";});
+  const describeZone=()=>{zone.title=zone.value==="UTC"?"UTC (Coordinated Universal Time)":zone.selectedOptions[0]?.text||"";};describeZone();
+  zone.addEventListener("change",()=>{note.textContent="The daily broadcast follows the selected time zone.";describeZone();});
   return {zone,note};
 }
 function language(value = "en-IN") {
@@ -620,6 +621,12 @@ function setup() {
   mark("radio", Radio);
   mark("archive", CassetteTape);
   mark("inbox", Reply);
+  for(const [id,label] of [["radio","Radio"],["inbox","Replies"],["archive","Archive"]])button(id).setAttribute("aria-label",label);
+  const nav=ui("nav");nav.setAttribute("role","navigation");nav.setAttribute("aria-label","Main navigation");
+  const dock=el("div","","navigation-dock");nav.before(dock);
+  const quick=el("button","","quick-record");quick.type="button";quick.dataset.ui="quick-record";quick.dataset.panel="Record";
+  quick.setAttribute("aria-label","Record a voice drop");quick.title="Record a voice drop";quick.append(icon(Mic,22));
+  dock.append(nav,quick);
   ui("archive-link").append(icon(ChevronDown, 13));
   const cassetteGlyph = el("span", "", "home-archive-glyph");
   cassetteGlyph.setAttribute("aria-hidden", "true");
@@ -995,6 +1002,7 @@ function render(jump?: number) {
     }
   }else{delete newer.dataset.episode;newer.replaceChildren();}
   button("record").disabled = !s;
+  button("quick-record").disabled = !s;
   button("eject").disabled = !s;
   button("archive-link").disabled = !s;
   button("door").disabled = !s;
@@ -1259,8 +1267,9 @@ function panel(title: string, back=false) {
     const labels = el("div", "", "row scale-caption");
     labels.append(el("span", "88 MHz"), el("span", "108 MHz"));
     frequency.append(hardware, range, labels);
+    const zoneField=field("Time zone",zone);zoneField.classList.add("station-zone-field");
     append(frequency,group("Station details",field("Station name",name)),
-      group("Schedule & language",field("Daily broadcast",alarm),field("Time zone",zone),field("Broadcast language",lang)),
+      group("Schedule & language",field("Daily broadcast",alarm),zoneField,field("Broadcast language",lang)),
       timeZone.note,
       el("p","Host narration and translated captions use this language. Original and English captions are also available when consented and processed.","language-help"));
     if(edit)append(group("Family & recordings",
@@ -2288,6 +2297,7 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
   }
   let active = true,
     preview = "",
+    previewPlayer:HTMLAudioElement|undefined,
     stream: MediaStream | undefined,
     m: MediaRecorder | undefined,
     ctx: AudioContext | undefined,
@@ -2320,10 +2330,13 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
       if(active){reset();message("Microphone request interrupted. Tap Record to retry.");}
     }else stop();
   }
+  function disposePreview(){
+    if(previewPlayer){previewPlayer.pause();previewPlayer.removeAttribute("src");previewPlayer.load();previewPlayer=undefined;}
+    if(preview)URL.revokeObjectURL(preview);preview="";
+  }
   cleanup = () => {
     active = false;requesting=false;++requestGeneration;
-    stop();
-    URL.revokeObjectURL(preview);
+    stop();disposePreview();
   };
   function captureFace(state:"ready"|"requesting"|"recording",clockNode:HTMLElement,control:HTMLElement,copy:string,tail:HTMLElement){
     const current=area.querySelector<HTMLElement>(".recorder-face");
@@ -2346,13 +2359,14 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
     }
   }
   function reset() {
-    URL.revokeObjectURL(preview);
+    disposePreview();
     bar.dataset.listening = "false";
     for (const b of bars) b.style.height = "4px";
     const tail=privately?el("p","Only you and "+recipientName+" can hear this recording. It is not processed by AI.","privacy-note"):
       el("div","","record-mode-actions");
     if(!privately){tail.append(action("Story coach",()=>panel("Story coach"),AudioLines,"secondary"));if(s?.members.some(m=>m.id!==data.id))tail.append(action("Private voice note",()=>{privateRecipientId=undefined;panel("Private voice note");},Mic,"secondary"));}
     captureFace("ready",el("div","0:00","record-clock"),action("Start recording",start,Mic,"mechanical-key"),"Ready when you are.",tail);
+    if(dialog.open)dialog.scrollTop=0;
   }
   function cancelRequest(){
     if(!requesting)return;
@@ -2385,7 +2399,7 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
       const a = ctx.createAnalyser(),
         buf = new Uint8Array(256);
       ctx.createMediaStreamSource(stream).connect(a);
-      const chunks: Blob[] = [];
+      const chunks: Blob[] = [], peaks:number[]=[];
       let startedAt = 0, keyboardPreview=false;
       rec.ondataavailable=(e)=>chunks.push(e.data);
       rec.onerror=()=>{
@@ -2406,10 +2420,43 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
           message("Recording interrupted. Please retry.");
           return;
         }
-        const player = el("audio");
-        player.controls = true;
-        player.tabIndex=0;
+        const player = el("audio");previewPlayer=player;
+        player.preload="metadata";player.hidden=true;
         player.src = preview = URL.createObjectURL(blob);
+        const sampleSeconds=Math.max(.1,(performance.now()-startedAt)/1000);
+        const transport=el("div","","recording-preview-player");
+        transport.setAttribute("role","group");transport.setAttribute("aria-label","Recording playback preview");
+        const readout=el("div","","preview-readout"),times=el("div","","preview-times"),now=el("span","0:00"),total=el("span",clock(sampleSeconds));
+        times.append(now,total);
+        const track=el("div","","preview-wave-track"),wave=el("div","","preview-wave");wave.setAttribute("aria-hidden","true");
+        // Time-binned microphone peaks captured during this exact recording,
+        // never decorative or generated waveform values.
+        const ticks=Array.from({length:28},(_,i)=>{
+          const from=Math.floor(i*peaks.length/28),to=Math.max(from+1,Math.floor((i+1)*peaks.length/28));
+          const value=Math.max(0,...peaks.slice(from,to));
+          const bar=el("i");bar.style.height=(3+Math.min(17,value/128*30))+"px";wave.append(bar);return bar;
+        });
+        const seek=el("input","","preview-seek");seek.type="range";seek.min="0";seek.max=String(sampleSeconds);seek.step=".01";seek.value="0";seek.disabled=true;seek.setAttribute("aria-label","Seek recording preview");
+        const toggle=action("",async()=>{
+          if(player.paused){audio.pause();try{await player.play();}catch{message("Could not play this preview. Retry or discard.","error");}}
+          else player.pause();
+        },Play,"preview-play");
+        toggle.setAttribute("aria-label","Play recording preview");toggle.setAttribute("aria-pressed","false");
+        const length=()=>Number.isFinite(player.duration)&&player.duration>0?player.duration:sampleSeconds;
+        const sync=()=>{
+          if(!active||previewPlayer!==player)return;
+          const end=length(),position=Math.min(end,Math.max(0,player.currentTime||0)),playing=!player.paused;
+          now.textContent=clock(position);total.textContent=clock(end);
+          seek.max=String(end);seek.value=String(position);seek.disabled=player.readyState<1||toggle.disabled;
+          seek.setAttribute("aria-valuetext",clock(position)+" of "+clock(end));
+          for(let i=0;i<ticks.length;i++)ticks[i].classList.toggle("played",(i+.5)/ticks.length<=position/end);
+          const isPressed=toggle.getAttribute("aria-pressed")===String(playing);
+          if(!isPressed){toggle.replaceChildren(icon(playing?Pause:Play,20));toggle.setAttribute("aria-pressed",String(playing));toggle.setAttribute("aria-label",playing?"Pause recording preview":"Play recording preview");}
+        };
+        for(const event of ["loadedmetadata","durationchange","timeupdate","play","pause","ended","seeked"])player.addEventListener(event,sync);
+        seek.oninput=()=>{try{player.currentTime=Number(seek.value);sync();}catch{message("Preview is still loading. Try again.");}};
+        player.addEventListener("error",()=>{if(active&&previewPlayer===player){seek.disabled=true;message("Preview unavailable. Discard to record again.","error");}});
+        track.append(wave,seek);readout.append(times,track);transport.append(readout,toggle,player);
         const id = crypto.randomUUID(),
           lang = language(s?.lang||"en-IN"),
           consent = el("input"), memoryOptIn=el("input"),earlyListen=el("input");
@@ -2417,9 +2464,9 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
         consent.type = "checkbox";
         consent.addEventListener("change",()=>{memoryOptIn.disabled=!consent.checked||aiConfigured===false;if(memoryOptIn.disabled)memoryOptIn.checked=false;});
         consent.disabled=aiConfigured===false;
-        const recorded = clock(Math.max(0, (performance.now() - startedAt) / 1000));
+        const recorded = clock(sampleSeconds);
         area.replaceChildren(
-          faceplate("preview", el("div", recorded, "record-clock"), player),
+          faceplate("preview", el("div", recorded, "record-clock"), transport),
           el("p", "Recording preview · not shared yet", "record-status"));
         if (!privately) {
           const option = field(
@@ -2447,7 +2494,7 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
               f.set("consent",String(consent.checked&&aiConfigured!==false));
               f.set("memory_opt_in",String(memoryOptIn.checked&&consent.checked&&aiConfigured!==false));f.set("early_listen",String(earlyListen.checked));
             }
-            send.disabled=discard.disabled=true;
+            send.disabled=discard.disabled=true;player.pause();toggle.disabled=true;seek.disabled=true;
             lang.disabled=consent.disabled=memoryOptIn.disabled=earlyListen.disabled=true;
             uploadStatus.hidden=false;delete uploadStatus.dataset.error;uploadStatus.removeAttribute("role");
             uploadStatus.textContent=privately?"Sending your private voice…":"Sharing your recording…";
@@ -2470,7 +2517,7 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
                 uploadStatus.textContent=(error instanceof Error?error.message:"Could not share.")+" Your preview is still here; retry the same request when ready.";
               }
             } finally {
-              send.disabled=discard.disabled=false;
+              send.disabled=discard.disabled=false;toggle.disabled=false;sync();
               lang.disabled=false;consent.disabled=aiConfigured===false;earlyListen.disabled=false;
               memoryOptIn.disabled=!consent.checked||aiConfigured===false;
               send.replaceChildren(icon(Send,16),label);
@@ -2480,11 +2527,11 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
           "primary",
         );
         buttons.append(discard, send);
-        area.append(uploadStatus,buttons);
+        const footer=el("div","","record-preview-footer");footer.append(uploadStatus,buttons);
         area.append(el("p", privately
           ? "Only you and "+recipientName+" can hear this. It never enters a broadcast or AI processing."
-          : "Only members of "+(s?.name||"your station")+" can listen. Nothing uploads until you share; AI processing is optional.", "privacy-note"));
-        if(keyboardPreview)player.focus({preventScroll:true});
+          : "Only members of "+(s?.name||"your station")+" can listen. Nothing uploads until you share; AI processing is optional.", "privacy-note"),footer);
+        sync();if(keyboardPreview)toggle.focus({preventScroll:true});
       };
       const end = action("Stop",()=>{
         keyboardPreview=end.matches(":focus-visible");
@@ -2506,13 +2553,16 @@ function recorder(p: Part | undefined, offset: number,direct?:Person) {
         const t = (performance.now() - begin) / 1000;
         elapsed.textContent = clock(t);
         a.getByteTimeDomainData(buf);
+        let sampledPeak=0;
         for (let i = 0; i < bars.length; i++) {
           let peak = 0;
           const left = Math.floor(i * buf.length / bars.length);
           const right = Math.floor((i + 1) * buf.length / bars.length);
           for (let j = left; j < right; j++) peak = Math.max(peak, Math.abs(buf[j] - 128));
           bars[i].style.height = Math.min(46, 4 + peak * 0.9) + "px";
+          sampledPeak=Math.max(sampledPeak,peak);
         }
+        if(peaks.length<1050)peaks.push(sampledPeak);
         if (t >= 59.8) stop();
       }, 60);
     } catch {

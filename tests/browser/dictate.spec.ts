@@ -7,7 +7,7 @@ async function createRecording(page:Page){
   await page.goto(origin);await expect(ui(page,'speaker')).toHaveText('Mum');
   await ui(page,'record').click();await btn(page,'Start recording').click();await expect(btn(page,'Stop')).toBeVisible();
   await expect.poll(async()=>{const t=await page.locator('dialog .record-clock').textContent();return !!t&&/^0:[0-5][0-9]$/.test(t)&&t!=='0:00';},{timeout:10000}).toBe(true);
-  await btn(page,'Stop').click();await expect(page.locator('dialog audio')).toBeVisible();
+  await btn(page,'Stop').click();await expect(page.locator('dialog .recording-preview-player')).toBeVisible();
   await expect(page.getByRole('checkbox',{name:/Allow Sarvam to process/})).not.toBeChecked();
   await btn(page,'Share with station').click();await expect(page.locator('dialog[open]')).toBeHidden();
 }

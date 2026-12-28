@@ -19,7 +19,7 @@ async function toneDrop(p:Page,station:string,early=false,freq=720,seconds=3.15)
 },{station,early,freq,seconds});}
 async function record(p:Page,early:boolean){
   await ui(p,"record").click();await btn(p,"Start recording").click();await expect(sheet(p).getByText("0:01",{exact:true}).last()).toBeVisible();
-  await p.getByRole("button",{name:/Stop/}).click();await expect(sheet(p).locator("audio")).toBeVisible();
+  await p.getByRole("button",{name:/Stop/}).click();await expect(sheet(p).locator(".recording-preview-player")).toBeVisible();
   const opt=sheet(p).getByRole("checkbox",{name:/Let station members listen/});await expect(opt).not.toBeChecked();
   await expect(sheet(p).getByRole("checkbox",{name:/Allow Sarvam/})).not.toBeChecked();
   if(early)await opt.check();await btn(p,"Share with station").click();await expect(sheet(p)).toBeHidden();
@@ -103,7 +103,7 @@ test("recipient chips send independent private voices only to the selected famil
     const next=btn(sender,"Continue to record");await expect(next).toBeDisabled();
     await btn(sender,"Recipient Fixture Recipient").click();await expect(btn(sender,"Recipient Fixture Recipient")).toHaveAttribute("aria-pressed","true");await expect(next).toBeEnabled();await proof(sender,"06-private-recipient-390");await next.click();
     await expect(sheet(sender)).toContainText("Only you and Fixture Recipient can hear");await btn(sender,"Start recording").click();await expect(sheet(sender).getByText("0:01",{exact:true}).last()).toBeVisible();
-    await sender.getByRole("button",{name:/Stop/}).click();await expect(sheet(sender).locator("audio")).toBeVisible();await expect(sheet(sender).getByRole("checkbox")).toHaveCount(0);
+    await sender.getByRole("button",{name:/Stop/}).click();await expect(sheet(sender).locator(".recording-preview-player")).toBeVisible();await expect(sheet(sender).getByRole("checkbox")).toHaveCount(0);
     await btn(sender,"Send privately").click();await expect(sheet(sender)).toBeHidden();
     const sent=(await state(sender)).private_voices;expect(sent).toHaveLength(1);expect(sent[0].to_name).toBe("Fixture Recipient");
     const received=await state(recipient),outsider=await state(page);expect(received.private_voices.map((x:any)=>x.id)).toEqual([sent[0].id]);expect(outsider.private_voices).toEqual([]);expect(outsider.stations.find((x:any)=>x.id===sid).pending).toBe(0);

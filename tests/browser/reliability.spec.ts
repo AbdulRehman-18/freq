@@ -18,7 +18,7 @@ async function captured(page:Page,reply=false){
   await btn(page,"Start recording").click();
   await expect(page.locator("dialog").getByText("0:01",{exact:true}).last()).toBeVisible();
   await btn(page,"Stop").click();
-  await expect(page.locator("dialog audio")).toBeVisible();
+  await expect(page.locator("dialog .recording-preview-player")).toBeVisible();
 }
 const state=(page:Page)=>page.evaluate(async()=>{
   const r=await fetch("/state",{headers:{"X-Freq":"1",Authorization:"Bearer "+localStorage.freqToken}});

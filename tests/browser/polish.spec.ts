@@ -74,7 +74,7 @@ test("Phase 6H recorder keeps the same housing, cancels a late mic grant and ret
   await expect(page.locator(".recorder-face")).toHaveAttribute("data-qa-same-housing","yes");
   expect(Math.abs((await btn(page,"Stop").boundingBox())!.y-initial)).toBeLessThanOrEqual(3);
   await page.locator("dialog").getByText("0:01",{exact:true}).last().waitFor();await btn(page,"Stop").click();
-  await expect(page.locator("dialog audio")).toBeVisible();await expect(page.getByRole("checkbox",{name:/Allow Sarvam/})).not.toBeChecked();
+  await expect(page.locator("dialog .recording-preview-player")).toBeVisible();await expect(page.getByRole("checkbox",{name:/Allow Sarvam/})).not.toBeChecked();
   let attempts=0,bodies:string[]=[];
   await page.route("**/stations/*/drops",async r=>{
     if(r.request().method()!=="POST")return r.continue();
@@ -83,7 +83,7 @@ test("Phase 6H recorder keeps the same housing, cancels a late mic grant and ret
     if(attempts===1)return r.fulfill({status:503,json:{detail:"Fixture offline"}});
     return r.continue();
   });
-  await btn(page,"Share with station").click();await expect(page.getByRole("alert").filter({hasText:"Your preview is still here"})).toBeVisible();await expect(page.locator("dialog audio")).toBeVisible();
+  await btn(page,"Share with station").click();await expect(page.getByRole("alert").filter({hasText:"Your preview is still here"})).toBeVisible();await expect(page.locator("dialog .recording-preview-player")).toBeVisible();
   await expect(btn(page,"Share with station")).toBeEnabled();await btn(page,"Share with station").click();await expect(page.locator("dialog[open]")).toBeHidden();
   expect(attempts).toBe(2);expect(bodies[0]).not.toBe("missing");expect(bodies[0]).toEqual(bodies[1]);
 });

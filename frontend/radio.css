@@ -1197,3 +1197,85 @@ dialog.freq-guide-layer::backdrop{background:transparent;backdrop-filter:none}
 .root .reviewer-link{display:flex;align-items:center;justify-content:center;text-decoration:none;padding:14px 16px;min-height:44px}
 .root .reviewer-sample-entry{display:flex;align-items:center;justify-content:center;color:#f2c090;font-size:13px;font-weight:600;min-height:40px;padding:6px 10px;text-decoration:underline;text-underline-offset:3px;text-align:center}
 .root .reviewer-sample-entry:focus-visible,.root .reviewer-exit:focus-visible,.root .reviewer-link:focus-visible{outline:2px solid #ff9e42;outline-offset:3px;border-radius:8px}
+
+
+/* Final tactile controls: the radio mesh, chassis, cassette and wordmark are
+   unchanged. The new dock is a separate navigation/record affordance. */
+.root .navigation-dock{display:contents}
+.root .quick-record{display:none}
+.root .recording-preview-player{width:100%;min-width:0;display:flex;align-items:center;gap:8px;padding:5px 6px 5px 11px;border:1px solid #4b4135;border-radius:999px;background:linear-gradient(180deg,#312c26,#1a1815);box-shadow:inset 0 1px 0 #ffffff12,0 2px 6px #0005}
+.root .preview-readout{flex:1;min-width:0;display:flex;flex-direction:column;gap:0}
+.root .preview-times{display:flex;justify-content:space-between;gap:4px;font:650 11px/1.2 Mono,monospace;color:#f0dfc9}
+.root .preview-wave-track{height:29px;position:relative;min-width:0}
+.root .preview-wave{height:100%;display:flex;align-items:center;justify-content:space-between;gap:2px;pointer-events:none}
+.root .preview-wave i{width:2px;flex:1;max-width:3px;min-width:1px;border-radius:3px;background:#918172}
+.root .preview-wave i.played{background:#ffad63}
+.root article .preview-seek{position:absolute;inset:-7.5px 0 auto;width:100%;height:44px;min-height:44px;margin:0;background:transparent;opacity:1;z-index:2;touch-action:pan-y}
+.root article .preview-seek::-webkit-slider-runnable-track{height:3px;background:transparent}
+.root article .preview-seek::-webkit-slider-thumb{width:8px;height:8px;margin-top:-2.5px;background:#f5bf82}
+.root article .preview-seek::-moz-range-track{height:3px;background:transparent}
+.root article .preview-seek::-moz-range-thumb{width:8px;height:8px;background:#f5bf82}
+.root article .preview-play{width:44px;height:44px;min-width:44px;min-height:44px;border:1px solid #ef9d49;border-radius:50%;padding:0;display:grid;place-items:center;flex:none;color:#21150c;background:linear-gradient(180deg,#ffb464,#f58b30);box-shadow:inset 0 1px 0 #ffe0ac80,0 2px 4px #0006}
+.root article .preview-play:disabled{opacity:.5}
+.root article .record-preview-footer{position:sticky;bottom:0;z-index:4;display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px;border:1px solid #3e362c;border-radius:28px;background:#191714f5;box-shadow:0 -10px 24px #0b0a08ad,inset 0 1px 0 #ffffff0d;backdrop-filter:blur(12px)}
+.root article .record-preview-footer .record-actions{gap:8px;grid-template-columns:minmax(76px,.85fr) minmax(0,1.9fr)}
+.root article .record-preview-footer .record-actions button{min-height:48px;height:auto;border-radius:999px;padding:8px 9px;font-size:12px;line-height:1.2}
+.root article .record-preview-footer .record-actions .secondary{background:#2b2822;border-color:#494035}
+.root article .record-preview-footer .record-actions .primary{background:#f4efe6;color:#211a12}
+.root dialog:has(.record-preview-footer){scroll-padding-bottom:94px}
+.root .reviewer-sample-entry{min-height:44px}
+.root article .frequency-slider{height:44px;min-height:44px;background:transparent;margin:0;--track:linear-gradient(#48433b,#48433b)}
+.root article .frequency-slider::-webkit-slider-runnable-track{height:5px;border-radius:8px;background:var(--track)}
+.root article .frequency-slider::-webkit-slider-thumb{margin-top:-5px}
+.root article .frequency-slider::-moz-range-track{height:5px;border-radius:8px;background:var(--track)}
+.root article button.freq-arrow{min-width:44px;min-height:44px;width:44px;height:44px;flex:none}
+.root article .frequency-field input{font-size:clamp(16px,6.4cqw,28px)}
+.root .timeline input[type=range],.root .gain input[type=range]{min-height:44px;height:44px}
+.root .cassette-meta{font-size:11px}
+.root .transport-controls>button{font-size:10px}
+.root .details{font-size:11px}
+.root dialog[data-sheet="Private voice note"] .sheet-heading h2{font-size:26px;line-height:1.15;letter-spacing:-.45px}
+@media(max-width:720px){
+ html:has(.root[data-session="ready"]){scroll-padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}
+ .root[data-session="ready"]{padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}
+ .root .navigation-dock{display:flex;align-items:center;gap:8px;position:fixed;z-index:20;left:max(16px,env(safe-area-inset-left,0px));right:max(16px,env(safe-area-inset-right,0px));bottom:calc(10px + env(safe-area-inset-bottom,0px));max-width:460px;margin:auto;isolation:isolate}
+ .root .navigation-dock::after{position:absolute;content:"";inset:-11px -16px -15px;z-index:-1;pointer-events:none;background:linear-gradient(transparent,#000b)}
+ .root .navigation-dock .nav{position:relative;inset:auto;transform:none;z-index:auto;display:flex;flex:1;min-width:0;width:auto;max-width:none;align-items:center;justify-content:space-between;gap:2px;padding:5px;border:1px solid #55483b;border-radius:999px;background:#201d19e8;box-shadow:0 4px 16px #0009,inset 0 1px 0 #ffffff17;backdrop-filter:blur(14px) saturate(1.15)}
+ .root .navigation-dock .nav button{display:flex;flex-direction:row;justify-content:center;align-items:center;min-width:44px;min-height:44px;height:44px;flex:0 0 44px;padding:0 9px;gap:0;color:#cac0af;border-radius:999px;font:600 12px/1 Inter,sans-serif;overflow:hidden;transition:flex-grow 260ms var(--ease),background-color 180ms,color 180ms,gap 180ms}
+ .root .navigation-dock .nav button:not(:disabled)[data-press-feedback="down"]{scale:1;filter:brightness(1.18)}
+ .root .navigation-dock .nav button svg{width:21px;height:21px;stroke-width:2}
+ .root .navigation-dock .nav button>div{max-width:0;overflow:hidden;opacity:0;white-space:nowrap;transition:max-width 260ms var(--ease),opacity 180ms}
+ .root .navigation-dock .nav button[aria-current="page"]{flex:1 1 auto;gap:7px;color:#ffe1bd;background:#413425;box-shadow:inset 0 1px 0 #ffffff0d}
+ .root .navigation-dock .nav button[aria-current="page"]>div{max-width:92px;opacity:1}
+ .root .navigation-dock .quick-record{display:grid;place-items:center;width:56px;height:56px;min-width:56px;min-height:56px;flex:none;border:1px solid #e89748;border-radius:50%;color:#24150b;background:linear-gradient(180deg,#ffb56e,#f18725);box-shadow:inset 0 1px 0 #ffe3b488,0 4px 12px #0009;padding:0}
+ .root .navigation-dock .quick-record:disabled{opacity:.48}
+ .root .header,.root .main,.root[data-freqscreen="archive"] .main{width:calc(100% - 32px);max-width:520px}
+ .root .main{gap:8px}
+ .root:not([data-captions="true"]) .main{grid-template-areas:"case" "schedule-card" "cassette" "player" "broadcast-controls" "account"}
+ .root .player{padding:10px;gap:5px 8px}
+ .root .broadcast-controls{padding:9px 10px;gap:8px}
+ .root .header .group{gap:0}
+ .root .header .members,.root .header .settings{min-width:44px;width:44px;height:44px;min-height:44px}
+ .root .cassette-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"date archive" "length archive";gap:2px 8px;align-items:center;padding:0 2px}
+ .root .cassette-date{grid-area:date;font-size:11px;line-height:1.2;white-space:normal}
+ .root .cassette-length{grid-area:length;display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;font-size:11px;line-height:1.2}
+ .root .cassette-length .host-status{text-align:left;white-space:normal}
+ .root .cassette-meta .archive-link{grid-area:archive;min-height:44px;align-self:center}
+ .root dialog[data-variant="page"]{width:calc(100% - 32px);padding-bottom:24px}
+ .root article .record-preview-footer{bottom:0}
+ .root dialog[data-sheet="Station settings"] article .settings-group>label.station-zone-field,.root dialog[data-sheet="New station"] article .settings-group>label.station-zone-field{grid-template-columns:minmax(0,1fr);gap:6px}
+ .root article .settings-group>label.station-zone-field select{width:100%;max-width:100%;text-overflow:ellipsis}
+}
+@media(max-width:350px){
+ .root .navigation-dock{left:max(12px,env(safe-area-inset-left,0px));right:max(12px,env(safe-area-inset-right,0px))}
+ .root .header,.root .main,.root[data-freqscreen="archive"] .main,.root dialog[data-variant="page"]{width:calc(100% - 24px)}
+ .root .head-content{grid-template-columns:27% minmax(0,1fr) auto;gap:5px}
+ .root .station{font-size:9px;gap:5px;padding-left:6px}
+ .root .navigation-dock .nav button{padding:0 7px}
+ .root .navigation-dock .nav button[aria-current="page"]{gap:5px}
+ .root .frequency-screen{padding:1cqw 2.2cqw;gap:0;justify-content:space-between}
+ .root .frequency-readout{flex:none;height:44px}
+ .root .frequency-name{flex:none}
+ .root article .frequency-field input{font-size:clamp(15px,5.7cqw,23px)}
+}
+@media(prefers-reduced-motion:reduce){.root .navigation-dock .nav button,.root .navigation-dock .nav button>div{transition:none!important;animation:none!important}}

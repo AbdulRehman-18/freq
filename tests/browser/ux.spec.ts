@@ -334,7 +334,7 @@ test('intro skip persists and reduced-motion mode does not animate logo or story
 });
 
 
-test('approved black radio layout has full physical cassette, separate transport, flat tabs and real archive',async({page})=>{
+test('approved black radio layout has full physical cassette, separate transport, floating navigation and real archive',async({page})=>{
   test.setTimeout(50000);
   await page.goto(origin);
   await expect(ui(page,'speaker')).toHaveText('Mum',{timeout:25000});
@@ -375,8 +375,9 @@ test('approved black radio layout has full physical cassette, separate transport
   await expect(ui(page,'level')).toBeVisible();
   await capture(page,'C02-approved-radio-320');
   await expect(ui(page,'nav').locator('svg')).toHaveCount(3);
-  await expect(ui(page,'nav')).toHaveCSS('backdrop-filter','none');
-  await expect(ui(page,'nav')).toHaveCSS('border-radius','0px');
+  await expect(ui(page,'nav')).not.toHaveCSS('backdrop-filter','none');
+  await expect(ui(page,'nav')).toHaveCSS('border-radius','999px');
+  await expect(ui(page,'quick-record')).toBeVisible();
   await ui(page,'archive-link').click();
   await expect(page.getByRole('heading',{name:'Cassette archive'})).toBeVisible();
   await expect(ui(page,'archive')).toHaveAttribute('aria-current','page');
