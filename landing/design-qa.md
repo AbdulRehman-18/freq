@@ -20,7 +20,7 @@ used.
 | Width | Content width | Feature grid | Interactive hit size |
 | ---: | ---: | ---: | --- |
 | 1440 px | 1440 px | 3 columns | ≥44 px high |
-| 768 px | 768 px | 2 columns | ≥44 px high |
+| 768 px | 768 px | 3 columns | ≥44 px high |
 | 390 px | 390 px | 1 column | ≥44 × 44 px |
 | 320 px | 320 px | 1 column | ≥44 × 44 px |
 
@@ -51,7 +51,7 @@ fixture-tested optional features and previously live-tested core APIs.
 
 ## iPhone-frame revision
 
-All large product previews (hero carousel, walkthrough and device showcase) now
+All large product previews (hero carousel, walkthrough and alternating product stories) now
 use upright, straight-on illustrative iPhone-style housings in restrained
 silver graphite. The three-device hero displays a single primary phone on
 mobile. The same authentic v8 screen contents were captured at 390×782,
@@ -61,3 +61,27 @@ widths (390:782 and 390:844 respectively); no app content was warped, redrawn,
 or overlaid by status chrome. The phone displays are marketing mockups, not
 claims of native store deployment. All responsive, interaction, animation,
 keyboard and no-external-load checks were rerun successfully.
+
+## Final editorial and sticky-navigation revision
+
+The selected Fabric-inspired reference supplied the airy floating artifact hero,
+editorial hierarchy and restrained storytelling. Only genuine FREQ. detail
+crops are used for the four floating visual fragments; all phone frames remain
+upright. The repetitive feature grid and secondary phone lineup were reduced to
+three focused feature highlights and alternating archive, interactive tour and
+caption stories.
+
+A floating compact header remains sticky through the whole document. Browser
+checks at 1440, 768, 390 and 320 px confirmed it stays visible at top, midpoint
+and bottom, and the Privacy anchor lands below the header; mobile menu closes
+on selection and Escape. Below-fold product media reveal once with a 320 ms
+opacity/translate animation. The actual animation and the 180 ms tab image
+transition were observed in the browser; reduced motion disables both. Content
+is visible without animation or JavaScript, and selected tab screens load
+eagerly.
+
+The final mounted FastAPI landing route was separately gated: /landing redirects
+to /landing/, 19 exact public files are allowlisted, documentation and arbitrary
+paths are denied, and existing / and signed-out API protections are unchanged.
+Eleven focused offline backend/Render tests passed. The hosted Docker image was
+not built because the local Docker daemon was unavailable; no deployment occurred.

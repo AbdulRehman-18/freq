@@ -1,4 +1,5 @@
 """Read-only release audit. Prints counts/paths, never credential values."""
+import ast
 import hashlib
 import re
 import subprocess
@@ -67,4 +68,23 @@ assert {"!" + name for name in required_runtime} <= docker_allowlist, "Missing e
 assert "COPY . ." not in (root / "Dockerfile").read_text()
 assert not re.search(r"(?im)^\s*(ARG|ENV)\s+(SUPABASE|SARVAM|DATABASE)", (root / "Dockerfile").read_text())
 assert (root / ".dockerignore").read_text().splitlines().count("*") == 1
+
+# Keep the marketing mount, Docker context and tracked public files in lockstep.
+# Parse the static literal without importing the API (which could open a DB).
+api_ast = ast.parse((root / "backend/api.py").read_text())
+manifest = next(node for node in api_ast.body if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "LANDING_PUBLIC_FILES" for t in node.targets))
+landing_files = {"landing/" + name for name in ast.literal_eval(manifest.value)}
+assert {"landing/index.html", "landing/style.css", "landing/main.js"} <= landing_files
+assert landing_files <= candidates and all((root / name).is_file() for name in landing_files)
+assert {line for line in docker_allowlist if line.startswith("!landing/")} == (
+    {"!landing/", "!landing/assets/"} | {"!" + name for name in landing_files}
+), "Unexpected landing files in public Docker context"
+assert {"landing/*", "landing/assets/*"} <= docker_allowlist, "Landing must default-deny other files"
+assert "COPY landing/ landing/" in (root / "Dockerfile").read_text()
+assert all(name in {"landing/index.html", "landing/style.css", "landing/main.js"}
+           or (name.startswith("landing/assets/") and Path(name).suffix in {".png", ".svg", ".woff2", ".txt"})
+           for name in landing_files), "Landing manifest contains a nonpublic file"
+print(f"Landing audit: {len(landing_files)} public static files, explicit Docker allowlist; documentation excluded")
+
 print(f"Release audit: {len(candidates)} Git candidate files, no forbidden paths or recognized secret signatures; no reference-hardware files/URLs, verified {bundle.name} and {style.name}; {bundle.stat().st_size} JS bytes and {style.stat().st_size} critical CSS bytes")

@@ -64,8 +64,34 @@ setupTabs("[data-tour]","tour",(key,tab)=>{
   const t=tour[key], image=byId("tour-image");
   byId("tour-step").textContent=t.step;byId("tour-heading").textContent=t.heading;byId("tour-text").textContent=t.text;
   const list=byId("tour-list");list.replaceChildren(...t.bullets.map(text=>{const li=document.createElement("li");li.textContent=text;return li;}));
-  image.src="assets/"+key+"-phone.png";image.alt=screens[key].alt;
+  image.loading="eager";image.src="assets/"+key+"-phone.png";image.alt=screens[key].alt;
   byId("tour-panel").setAttribute("aria-labelledby",tab.id);reveal(image);
 });
 for(const link of document.querySelectorAll(".mobile-nav nav a"))link.addEventListener("click",()=>{link.closest("details").open=false;});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"){const menu=document.querySelector(".mobile-nav[open]");if(menu){menu.open=false;menu.querySelector("summary").focus();}}});
+
+// Progressive, one-shot reveals only for product media below the first fold.
+// Nothing starts hidden; disabling JS or motion leaves every section readable.
+const motionPreference=window.matchMedia("(prefers-reduced-motion: reduce)");
+if("IntersectionObserver" in window&&!motionPreference.matches){
+  const activeReveals=new Set();
+  const observer=new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(!entry.isIntersecting)continue;
+      observer.unobserve(entry.target);
+      if(motionPreference.matches||typeof entry.target.animate!=="function")continue;
+      const animation=entry.target.animate(
+        [{opacity:.72,transform:"translateY(13px)"},{opacity:1,transform:"translateY(0)"}],
+        {duration:320,easing:"cubic-bezier(.2,.72,.32,1)"}
+      );
+      activeReveals.add(animation);
+      animation.finished.then(()=>activeReveals.delete(animation),()=>activeReveals.delete(animation));
+    }
+  },{threshold:.18});
+  for(const element of document.querySelectorAll(".gallery-portrait,.feature-art,.story-stage,.tour-device")){
+    if(element.getBoundingClientRect().top>window.innerHeight*.94)observer.observe(element);
+  }
+  motionPreference.addEventListener?.("change",event=>{
+    if(event.matches){observer.disconnect();for(const animation of activeReveals)animation.cancel();activeReveals.clear();}
+  });
+}

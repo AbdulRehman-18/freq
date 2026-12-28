@@ -16,8 +16,9 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory landing
 ```
 
 Open http://127.0.0.1:4173/ and Ctrl+C to stop the server. The landing page can
-also be hosted as static files when separately approved. The app CTA links to the
-existing hosted app (not a bundled release of the app).
+also be hosted as static files when separately approved. The hosted container serves the allowlisted public resources at `/landing/`;
+`/` remains the authenticated radio app. The app CTA links to the existing
+hosted app. This route is available only after the matching release is deployed.
 
 ## Asset provenance
 

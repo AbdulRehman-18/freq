@@ -8,6 +8,7 @@ COPY backend/ backend/
 COPY shared/languages.json shared/languages.json
 COPY shared/timezones.json shared/timezones.json
 COPY dist/ dist/
+COPY landing/ landing/
 COPY radio/assets/ radio/assets/
 COPY scripts/serve-render.py scripts/serve-render.py
 RUN useradd --create-home freq && mkdir .data && chown freq .data

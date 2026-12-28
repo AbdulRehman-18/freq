@@ -2168,7 +2168,52 @@ def config():
     return {"mode":"hosted" if hosted else "demo","url":url,"key":public_key,"ai_configured":bool(os.getenv("SARVAM_API_KEY")),"realtime_configured":live,"voice_coach_languages":list(coach.languages) if coach else [],"voice_coach_fixture":voice_coach.FIXTURE_MODE}
 
 
+# Marketing is deliberately independent of the authenticated radio runtime.
+# Enumerate only the finished public files: never expose repository docs,
+# arbitrary future files, credentials or a directory listing.
+LANDING_PUBLIC_FILES = (
+    "index.html",
+    "style.css",
+    "main.js",
+    "assets/app-icon.svg",
+    "assets/archive-phone.png",
+    "assets/captions-phone.png",
+    "assets/detail-archive.png",
+    "assets/detail-caption.png",
+    "assets/detail-private.png",
+    "assets/detail-radio.png",
+    "assets/detail-record.png",
+    "assets/detail-schedule.png",
+    "assets/inter-500.woff2",
+    "assets/inter-700.woff2",
+    "assets/inter-license.txt",
+    "assets/private-phone.png",
+    "assets/radio-phone.png",
+    "assets/record-phone.png",
+    "assets/wordmark.svg",
+)
+landing = PROJECT_ROOT / "landing"
 dist = Path(os.getenv("DIST_DIR", str(PROJECT_ROOT / "dist")))
+if (landing / "index.html").is_file():
+    from fastapi.responses import RedirectResponse
+    from fastapi.staticfiles import StaticFiles
+
+    class LandingFiles(StaticFiles):
+        public = frozenset(LANDING_PUBLIC_FILES) | {"."}
+
+        async def get_response(self, path, scope):
+            if path not in self.public:
+                raise HTTPException(404, "Not found")
+            return await super().get_response(path, scope)
+
+    @app.api_route("/landing", methods=["GET", "HEAD"], include_in_schema=False)
+    def landing_redirect():
+        # The trailing slash keeps the self-contained relative asset URLs
+        # rooted at /landing/, without touching app routing at /.
+        return RedirectResponse("/landing/", status_code=307)
+
+    app.mount("/landing", LandingFiles(directory=landing, html=True), name="landing")
+
 if (dist / "index.html").is_file():
     from fastapi.staticfiles import StaticFiles
 
