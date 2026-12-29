@@ -63,11 +63,18 @@ test('real SDK private channel, coalesced REST, reconnect, reply removal and bac
     await first.p.bringToFront();await expect(ui(first.p,'lcd-station')).toHaveText('Fixture Family');
     await first.p.waitForTimeout(1000);
     const before=first.reads(),other=second.reads();
+    const stableMember=first.p.getByRole('button',{name:'Open Fixture Member contributions',exact:true});
+    await stableMember.focus();await expect(stableMember).toBeFocused();
+    await stableMember.evaluate(e=>e.setAttribute('data-qa-node','stable'));
     first.snapshot.stations=[station('Updated family')];
     first.hint({type:'refresh',extra:'malformed fixture only'});await first.p.waitForTimeout(400);expect(first.reads()).toBe(before);
     for(let i=0;i<15;i++)first.hint();
     await expect(ui(first.p,'lcd-station')).toHaveText('Updated family',{timeout:3000});
+    await expect(stableMember).toBeFocused();await expect(stableMember).toHaveAttribute('data-qa-node','stable');
     await first.p.waitForTimeout(900);expect(first.reads()-before).toBeLessThanOrEqual(2);expect(second.reads()).toBe(other);
+    first.snapshot.stations=[{...station('Renamed member update'),members:[person(A),{id:B,name:'Renamed Fixture Member'}]}];first.hint();
+    const renamed=first.p.getByRole('button',{name:'Open Renamed Fixture Member contributions',exact:true});
+    await expect(renamed).toBeVisible();await expect(renamed).toBeFocused();
     await ui(first.p,'inbox').click();await expect(first.p.getByText('No private replies yet.')).toBeVisible();
     first.snapshot.replies=[letter];first.hint();
     const card=first.p.locator('.reply-card');await expect(card).toContainText('From Fixture Member');

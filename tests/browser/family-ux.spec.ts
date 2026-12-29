@@ -43,8 +43,8 @@ test("server-derived slot, accessible transport, compact create and actionable e
   await expect(ui(page,"alarm")).toContainText("UTC");
   await ui(page,"archive").click();
   await expect(page.getByText("Your first broadcast will appear here.",{exact:true})).toBeVisible();
-  await expect(btn(page,"Record a voice drop")).toBeVisible();await proof(page,"02-empty-archive-320");
-  await btn(page,"Record a voice drop").click();
+  await expect(page.locator("dialog[open]").getByRole("button",{name:"Record a voice drop",exact:true})).toBeVisible();await proof(page,"02-empty-archive-320");
+  await page.locator("dialog[open]").getByRole("button",{name:"Record a voice drop",exact:true}).click();
   await expect(page.getByText("To Fixture Evening FM · up to 60 seconds",{exact:true})).toBeVisible();
   await btn(page,"Close").click();
   await ui(page,"inbox").click();await expect(btn(page,"Back to radio")).toBeVisible();await proof(page,"03-empty-replies-320");
@@ -92,6 +92,11 @@ test("real invite expiry, join error, confirmed share status and recipient previ
     await guest.getByLabel("Invitation",{exact:true}).fill(link);await btn(guest,"Join station").click();
     await expect(ui(guest,"lcd-station")).toHaveText("Fixture Listening FM");
     await expect(ui(guest,"members")).toHaveAttribute("aria-label","2 station members");
+    await ui(guest,"settings").click();
+    await expect(guest.locator("dialog[open]").getByRole("heading",{name:"Station details",exact:true})).toBeVisible();
+    await expect(guest.locator("dialog[open]").getByText("Fixture Listening FM · 104.1 FM",{exact:true})).toBeVisible();
+    await expect(guest.getByRole("button",{name:"Save settings",exact:true})).toHaveCount(0);
+    await btn(guest,"Close").click();
     await ui(guest,"record").click();await expect(guest.getByText("To Fixture Listening FM · up to 60 seconds")).toBeVisible();
     await btn(guest,"Start recording").click();await guest.locator("dialog").getByText("0:01",{exact:true}).last().waitFor();
     await btn(guest,"Stop").click();await expect(guest.getByText("Recording preview · not shared yet")).toBeVisible();

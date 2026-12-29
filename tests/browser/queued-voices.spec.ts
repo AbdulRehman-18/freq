@@ -46,7 +46,7 @@ test("two distinct family accounts: author-only early sharing, revocation, same-
     await player.evaluate((a:HTMLAudioElement)=>a.play());await expect.poll(()=>player.evaluate((a:HTMLAudioElement)=>a.currentTime)).toBeGreaterThan(0.02);await proof(page,"01-early-listen-390");
     // Revoking the author's grant clears the other session's active preview;
     // the author still possesses the queued recording for the scheduled show.
-    await ui(guest,"settings").click();await expect(guest.getByRole("heading",{name:"My recordings"})).toBeVisible();
+    await ui(guest,"profile").click();await btn(guest,"My recordings").click();await expect(guest.getByRole("heading",{name:"My recordings"})).toBeVisible();
     await btn(guest,"Stop early listening").click();await expect(btn(guest,"Allow early listening")).toBeVisible();await catchUp(page);
     await expect(player).toBeHidden();await expect(player).not.toHaveAttribute("src",/^blob:/);await expect(btn(page,"Listen to Fixture Listener")).toHaveCount(0);
     await expect(sheet(page)).toContainText("1 more recording is queued");

@@ -24,6 +24,7 @@ import {
   Trash2,
   Copy,
   Users,
+  UserRound,
   Check,
   Play,
   Pause,
@@ -392,10 +393,10 @@ let authSubscription: {unsubscribe():void}|undefined;
 let shuttingDown=false;
 let opener: HTMLElement | undefined;
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-function setView(view: "radio" | "replies" | "archive" | "settings") {
+function setView(view: "radio" | "replies" | "archive" | "settings" | "profile") {
   root.dataset.freqscreen = view;
-  const ids = ["radio", "inbox", "archive"];
-  const selected = view === "archive" ? 2 : view === "replies" ? 1 : 0;
+  const ids = ["radio", "inbox", "archive", "profile"];
+  const selected = view === "profile" ? 3 : view === "archive" ? 2 : view === "replies" ? 1 : view === "settings" ? -1 : 0;
   ids.forEach((id, i) => {
     if (i === selected) button(id).setAttribute("aria-current", "page");
     else button(id).removeAttribute("aria-current");
@@ -474,7 +475,7 @@ function select(id: string, e = "", t = 0) {
   persistResume();
   window.scrollTo({ top: 0, behavior: "auto" });
 }
-function selectPanel(title: string) {
+function selectPanel(title: string, primary = false) {
   if (!title) {
     close();
     root.dataset.mode = "home";
@@ -484,9 +485,9 @@ function selectPanel(title: string) {
   if (root.dataset.session!=="ready" || !data.id) return;
   if (!s && !["Profile", "New station", "Stations", "Inbox","Join a station","Quick guide","Sign out"].includes(title))
     title = "Stations";
-  if (!owner && title === "Station settings") title = "My recordings";
+  if (!owner && title === "Station settings") title = "Station details";
   if (!owner && title === "Invite family") title = "Members";
-  panel(title);
+  panel(title,primary);
 }
 root.addEventListener("click", (event) => {
   const trigger = (event.target as Element).closest<HTMLElement>("[data-ui][data-panel]");
@@ -494,7 +495,7 @@ root.addEventListener("click", (event) => {
     // Primary navigation starts a fresh path; nested sheet actions have a back stack.
     panelTrail=[];
     opener = trigger;
-    selectPanel(trigger.dataset.panel || "");
+    selectPanel(trigger.dataset.panel || "",true);
   }
 });
 button("cc").onclick = () => {
@@ -503,6 +504,12 @@ button("cc").onclick = () => {
   button("cc").setAttribute("aria-pressed", String(visible));
   if(reviewerPreview&&visible)requestAnimationFrame(()=>ui("transcript").scrollIntoView({block:"nearest",behavior:reducedMotion()?"auto":"smooth"}));
 };
+// Non-modal pages keep the dock available; Escape must work there too.
+dialog.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&dialog.dataset.variant==="page"&&!e.defaultPrevented){
+    e.preventDefault();close();
+  }
+});
 dialog.oncancel = (e) => {
   e.preventDefault();
   close();
@@ -622,7 +629,11 @@ function setup() {
   mark("archive", CassetteTape);
   mark("inbox", Reply);
   for(const [id,label] of [["radio","Radio"],["inbox","Replies"],["archive","Archive"]])button(id).setAttribute("aria-label",label);
-  const nav=ui("nav");nav.setAttribute("role","navigation");nav.setAttribute("aria-label","Main navigation");
+  const nav=ui("nav"),profile=button("profile");
+  // The generated shell originally placed the profile initial under the deck.
+  // Use the same action as a visible, labeled top-level destination.
+  profile.replaceChildren(icon(UserRound,20),el("div","Profile"));nav.append(profile);
+  nav.setAttribute("role","navigation");nav.setAttribute("aria-label","Main navigation");
   const dock=el("div","","navigation-dock");nav.before(dock);
   const quick=el("button","","quick-record");quick.type="button";quick.dataset.ui="quick-record";quick.dataset.panel="Record";
   quick.setAttribute("aria-label","Record a voice drop");quick.title="Record a voice drop";quick.append(icon(Mic,22));
@@ -798,11 +809,17 @@ function skip(delta: number) {
   audio.currentTime = ep.parts[target]?.start || 0;
   update();
 }
+// The audio timeupdate event is frequent; only replace spoken/readable copy
+// when it actually changes. The live scrubber still follows every tick.
+function setPlaybackText(node:HTMLElement,value:string){if(node.textContent!==value)node.textContent=value;}
 function update() {
   const p = current(),
-    t = Math.min(audio.currentTime, duration()),
-    seek = slider("seek");
-  ui("speaker").textContent = p?.name || "Ready to record";
+    total = duration(),
+    t = Math.min(audio.currentTime, total),
+    seek = slider("seek"),
+    elapsedText=clock(t),durationText=clock(total),
+    partIndex=ep&&p?ep.parts.indexOf(p):-1;
+  setPlaybackText(ui("speaker"),p?.name || "Ready to record");
   const art = ui("art");
   const avatar = p?.author ? initial(p.name) : "";
   if (art.dataset.avatar !== avatar) {
@@ -811,28 +828,34 @@ function update() {
     art.setAttribute("aria-hidden", "true");
   }
   const playbackState=!ep?"empty":mediaStatus==="failed"?"failed":mediaStatus==="loading"?"loading":!audio.paused?"playing":t>0?"paused":"ready";
-  ui("player").dataset.playbackState=playbackState;
+  const player=ui("player");
+  if(player.dataset.playbackState!==playbackState)player.dataset.playbackState=playbackState;
   const hostPart=!!p&&p.author===""&&p.name==="FREQ."&&Number.isFinite(p.start)&&Number.isFinite(p.end)&&p.end>p.start;
   const stateWord=playbackState==="playing"?"Now playing":playbackState==="paused"?"Paused":"Ready to play";
   const detail=ep&&p
       ? mediaStatus==="failed" ? "Audio unavailable · tap Play"
       : mediaStatus==="loading" ? playRequested?"Loading · tap Play to cancel":"Loading cassette…"
-      : stateWord + (hostPart?" · Host":"") + " · " + (ep.parts.indexOf(p)+1) + " of " + ep.parts.length
+      : stateWord + (hostPart?" · Host":"") + " · " + (partIndex+1) + " of " + ep.parts.length
       : s?.pending ? s.pending + " queued" : "Share your first update";
   const detailNode=ui("details");
-  if(detailNode.textContent!==detail)detailNode.textContent=detail;
-  detailNode.setAttribute("aria-live","polite");
-  button("play").ariaLabel=playRequested?"Cancel pending playback":audio.paused?"Play":"Pause";
-  button("previous").disabled=button("next").disabled=!ep||!loaded;
-  if(ep&&p&&ep.parts.indexOf(p)===ep.parts.length-1)button("next").disabled=true;
-  ui("elapsed").textContent = clock(t);
-  ui("duration").textContent = clock(duration());
-  seek.max = String(duration());
-  seek.value = String(t);
-  seek.setAttribute("aria-valuetext",clock(t)+" of "+clock(duration()));
-  seek.disabled = !ep || !loaded;
-  seek.style.setProperty("--progress", (100 * t) / (duration() || 1) + "%");
-  button("reply").disabled = !p?.author || p.author === data?.id;
+  setPlaybackText(detailNode,detail);
+  if(detailNode.getAttribute("aria-live")!=="polite")detailNode.setAttribute("aria-live","polite");
+  const play=button("play"),playLabel=playRequested?"Cancel pending playback":audio.paused?"Play":"Pause";
+  if(play.ariaLabel!==playLabel)play.ariaLabel=playLabel;
+  const unavailable=!ep||!loaded,previous=button("previous"),nextButton=button("next");
+  const terminal=unavailable||!!(ep&&p&&partIndex===ep.parts.length-1);
+  if(previous.disabled!==unavailable)previous.disabled=unavailable;
+  if(nextButton.disabled!==terminal)nextButton.disabled=terminal;
+  setPlaybackText(ui("elapsed"),elapsedText);setPlaybackText(ui("duration"),durationText);
+  if(seek.max!==String(total))seek.max=String(total);
+  if(seek.value!==String(t))seek.value=String(t);
+  const valueText=elapsedText+" of "+durationText;
+  if(seek.getAttribute("aria-valuetext")!==valueText)seek.setAttribute("aria-valuetext",valueText);
+  if(seek.disabled!==unavailable)seek.disabled=unavailable;
+  const progress=(100*t)/(total||1)+"%";
+  if(seek.style.getPropertyValue("--progress")!==progress)seek.style.setProperty("--progress",progress);
+  const reply=button("reply"),replyDisabled=!p?.author||p.author===data?.id;
+  if(reply.disabled!==replyDisabled)reply.disabled=replyDisabled;
   // Never display another language as though it were the selected one.
   const cap=p?.captions||{},available=Object.keys(cap).filter(code=>isLanguage(code)&&!!cap[code]);
   captionLanguage=preferredCaption||s?.lang||"en-IN";
@@ -846,7 +869,7 @@ function update() {
   }
   let text=cap[captionLanguage];
   if(!text&&available.length){const alt=available[0];text=languageName(captionLanguage)+" captions were not generated. "+languageName(alt)+" caption: "+cap[alt];}
-  ui("words").textContent=text||"Captions unavailable";
+  setPlaybackText(ui("words"),text||"Captions unavailable");
 }
 // Preview mechanical movement while a hand is turning the knob, even when
 // only one station exists; the rotor settles to the real selected frequency.
@@ -907,6 +930,52 @@ function renderSchedule(){
   if(remaining)alarm.append(el("small",remaining,"schedule-countdown"));
 }
 window.setInterval(()=>{if(!document.hidden&&root.dataset.session==="ready")renderSchedule();},15000);
+// Background state refreshes often change unrelated cassette or clock data.
+// Keep the same member buttons for the same roster, preserving focus and scroll.
+let renderedRosterSignature:string|undefined,renderedRosterStation:string|undefined,renderedRosterAccount:string|undefined;
+function renderMemberStrip(){
+  const members=ui("members"),strip=ui("schedule-members");
+  // Concept portraits are illustrative and only for the fictional local demo.
+  const fictional=!!s&&!auth&&s.name==="Family Chaos FM"&&
+    s.members.some(x=>x.name==="Mum")&&s.members.some(x=>x.name==="Dad");
+  const cast=s?(fictional?[...s.members].sort((a,b)=>{
+    const rank=(x:Person)=>x.name==="Mum"?0:x.name==="Dad"?1:x.id===data.id?2:3;
+    return rank(a)-rank(b);
+  }):s.members):[];
+  const signature=JSON.stringify([data.id,s?.id,fictional,cast.map(person=>[person.id,person.name,person.has_pending===true])]);
+  if(signature===renderedRosterSignature)return;
+  const sameRoster=renderedRosterStation===s?.id&&renderedRosterAccount===data.id;
+  const offset=sameRoster?strip.scrollLeft:0;
+  const active=document.activeElement;
+  const focusedId=sameRoster&&active instanceof HTMLElement&&strip.contains(active)?
+    active.closest<HTMLElement>("[data-member-id]")?.dataset.memberId:undefined;
+  renderedRosterSignature=signature;renderedRosterStation=s?.id;renderedRosterAccount=data.id;
+  members.replaceChildren(memberGlyph());strip.replaceChildren();
+  if(s){
+    const count=s.members.length+" member"+(s.members.length===1?"":"s");
+    members.append(el("span",count,"sr-only"));strip.setAttribute("aria-label",count+" in this station");
+    strip.dataset.many=String(cast.length>3);
+    for(const person of cast){
+      const face=action("",()=>{memberVoiceId=person.id;panel("Member contributions");},undefined,"member-face");
+      face.dataset.memberId=person.id;
+      const image=el("i",initial(person.name),"member-avatar");
+      const art=fictional?person.name==="Mum"?1:person.name==="Dad"?2:person.id===data.id?3:0:0;
+      if(art){image.replaceChildren(demoPortrait(art));image.classList.add("portrait-"+art);image.title="Illustrative demo character";}
+      image.setAttribute("aria-hidden","true");
+      const label=person.id===data.id?"You":person.name;
+      face.append(image,el("span",label,"member-label"));
+      const queued=person.has_pending===true;
+      if(queued){face.append(el("small","Queued","member-queued"));face.dataset.pending="true";}
+      face.title=label+(queued?" · Shared voice drop queued":"")+(art?" · illustrative demo avatar":"");
+      face.setAttribute("aria-label","Open "+label+" contributions"+(queued?", voice drop queued":""));strip.append(face);
+    }
+  }else{strip.removeAttribute("aria-label");delete strip.dataset.many;}
+  if(focusedId){
+    const replacement=Array.from(strip.querySelectorAll<HTMLButtonElement>(".member-face")).find(face=>face.dataset.memberId===focusedId);
+    (replacement||members).focus({preventScroll:true});
+  }
+  strip.scrollLeft=offset;
+}
 function render(jump?: number) {
   const priorStation=s?.id,priorEpisode=ep;
   s = data.stations.find((x) => x.id === sid) || data.stations[0];
@@ -914,46 +983,12 @@ function render(jump?: number) {
   const ready=episodes(),latest=ready[0];
   if(jump===undefined&&priorEpisode&&s?.id===priorStation&&!eid&&latest?.id!==priorEpisode.id&&ready.some(e=>e.id===priorEpisode.id)&&(!audio.paused||!!playRequested))eid=priorEpisode.id;
   ep = ready.find((e) => e.id === eid) || latest;
-  ui("profile").textContent = initial(data.name);
+  button("settings").ariaLabel=owner?"Station settings":"Station details";
+  button("settings").title=owner?"Station settings":"Station details";
   ui("station").textContent = reviewerPreview ? "SAMPLE STATION" : s ? "PRIVATE STATION" : "CHOOSE STATION";
   ui("station").ariaLabel = s ? "Choose station · " + s.name : "Choose or create a station";
   ui("station").title = s ? s.name + " · choose station" : "Choose a station";
-  ui("members").replaceChildren(memberGlyph());
-  ui("schedule-members").replaceChildren();
-  if (s) {
-    const count = s.members.length + " member" + (s.members.length === 1 ? "" : "s");
-    ui("members").append(el("span", count, "sr-only"));
-    ui("schedule-members").setAttribute("aria-label", count + " in this station");
-    // Concept portraits are explicitly illustrative and only used for the
-    // known fictional local demo. Real stations retain neutral initials.
-    const fictional = !auth && s.name === "Family Chaos FM" &&
-      s.members.some(x => x.name === "Mum") && s.members.some(x => x.name === "Dad");
-    const cast = fictional
-      ? [...s.members].sort((a,b) => {
-          const rank = (x: Person) => x.name === "Mum" ? 0 : x.name === "Dad" ? 1 : x.id === data.id ? 2 : 3;
-          return rank(a)-rank(b);
-        })
-      : [...s.members];
-    ui("schedule-members").dataset.many=String(cast.length>3);
-    for (const person of cast) {
-      const face = action("",()=>{memberVoiceId=person.id;panel("Member contributions");},undefined,"member-face");
-      const image = el("i", initial(person.name), "member-avatar");
-      const art = fictional ? person.name === "Mum" ? 1 : person.name === "Dad" ? 2 : person.id === data.id ? 3 : 0 : 0;
-      if (art) {
-        image.replaceChildren(demoPortrait(art));
-        image.classList.add("portrait-" + art);
-        image.title = "Illustrative demo character";
-      }
-      image.setAttribute("aria-hidden", "true");
-      const label = person.id === data.id ? "You" : person.name;
-      face.append(image, el("span", label, "member-label"));
-      const queued=person.has_pending===true;
-      if(queued){face.append(el("small","Queued","member-queued"));face.dataset.pending="true";}
-      face.title=label+(queued?" · Shared voice drop queued":"")+(art?" · illustrative demo avatar":"");
-      face.setAttribute("aria-label","Open "+label+" contributions"+(queued?", voice drop queued":""));
-      ui("schedule-members").append(face);
-    }
-  }
+  renderMemberStrip();
   ui("invite").hidden = !owner;
   renderSchedule();
   button("broadcast").hidden = !owner;
@@ -1074,7 +1109,7 @@ async function remove(path: string, question: string, title: string) {
 function panel(title: string, back=false) {
   // All recording, permissions, provider and account mutations are blocked
   // before the normal panel dispatcher can open their controls.
-  const sampleBlocked=reviewerPreview&&!["Stations","Members","Member contributions","Cassettes","Inbox","Quick guide"].includes(title);
+  const sampleBlocked=reviewerPreview&&!["Stations","Members","Member contributions","Cassettes","Inbox","Quick guide","Profile"].includes(title);
   if(sampleBlocked)title="Sample preview";
   if(activeGuide)stopGuide();
   cancelPendingPlayback();
@@ -1085,7 +1120,7 @@ function panel(title: string, back=false) {
   const from={transform:live.transform,opacity:live.opacity};
   cleanup();cleanup=()=>{};panelStateRefresh=undefined;resetPanelMotion();
   const view = title === "Inbox" ? "replies" : title === "Cassettes" || title === "Memory Finder" || title === "Family letters" || title === "Letter editor" || title === "Localized recordings" || title === "Editorial review" ? "archive" :
-    title === "Station settings" || title === "New station" ? "settings" : "radio";
+    title === "Profile" || title === "Edit profile" ? "profile" : title === "Station settings" || title === "Station details" || title === "New station" ? "settings" : "radio";
   const variant = view === "radio" || title === "Letter editor" ? "sheet" : "page";
   if(previous&&previous!==title&&!back)panelTrail.push(previous);
   if(dialog.open&&currentVariant!==variant)dialog.close();
@@ -1181,26 +1216,66 @@ function panel(title: string, back=false) {
     invite.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();join.click();}});
     append(join);
   }
-  if (title === "Profile") {
-    const name = input(data.name);
-    name.maxLength = 32;name.setAttribute("autocomplete","nickname");name.placeholder="Your display name";
-    const profileBadge=el("div","","profile-badge"),identity=el("div");
-    profileBadge.append(el("i",initial(data.name),"profile-avatar"));
-    identity.append(el("strong",data.name),el("small",auth?"Private FREQ. account":"Local demo account"));profileBadge.append(identity);
-    append(profileBadge,group("Your account",field("Display name",name)));
+  if(title==="Profile"){
+    const badge=el("section","","listener-card"),identity=el("div","","listener-identity");
+    const role=reviewerPreview?"Sample listener":auth?"Private account":"Local demo account";
+    identity.append(el("small","FREQ. / LISTENER ID"),el("strong",data.name),el("span",role));
+    const avatar=el("span",initial(data.name),"listener-avatar");avatar.setAttribute("aria-hidden","true");
+    badge.append(avatar,identity);append(badge);
+    const linkRow=(label:string,detail:string,fn:Run,node:IconNode)=>{
+      const b=action("",fn,undefined,"profile-link");b.setAttribute("aria-label",label);
+      const copy=el("span","","profile-link-copy");copy.append(el("strong",label),el("small",detail));
+      b.append(icon(node,20),copy,icon(ChevronRight,16));return b;
+    };
+    if(!reviewerPreview)append(group("Account",linkRow("Edit display name","The name your family sees",()=>panel("Edit profile"),PenLine)));
+    if(s){
+      const rows=[linkRow("Switch station",s.name+" · "+s.freq+" FM",()=>panel("Stations"),Radio),
+                  linkRow("Station members",s.members.length+" "+(s.members.length===1?"member":"members")+" · "+(owner?"You’re the owner":"You’re a member"),()=>panel("Members"),Users)];
+      if(!reviewerPreview)rows.push(linkRow("My recordings","Manage voice drops shared with this station",()=>panel("My recordings"),Mic));
+      append(group("Current station",...rows));
+    }
+    if(reviewerPreview){
+      say("You’re exploring a fictional listener. Open your own station to set a name or record a voice drop.");
+      const go=el("a","Open full FREQ.","primary reviewer-link");go.href="/";append(go);
+    }else{
+      append(group("Help and account",linkRow("Quick guide","How to record, listen and reply",()=>showAccountTour(),BookOpen),
+        linkRow("Sign out","Leave this account on this device",()=>panel("Sign out"),UserRound)));
+    }
+  }
+  if(title==="Edit profile"){
+    const name=input(data.name);name.maxLength=32;name.setAttribute("autocomplete","nickname");
+    const error=el("p","","inline-form-feedback");error.setAttribute("role","alert");error.hidden=true;
+    const feedback=(text:string)=>{error.textContent=text;error.hidden=!text;};
     const save=action("Save profile",async()=>{
-      if(!name.reportValidity())return;save.disabled=true;
-      try{await api("profile",form("name",name.value.trim()));await refresh();close();message("Profile saved","success");}finally{save.disabled=false;}
+      const value=name.value.trim(),epoch=sessionEpoch;
+      if(!value){feedback("Enter a display name.");name.focus();return;}
+      if(value===data.name)return;
+      name.disabled=true;save.disabled=true;feedback("");
+      try{
+        await api("profile",form("name",value));
+        if(epoch!==sessionEpoch)return;
+        // The confirmed write is authoritative; a later refresh failure must
+        // not turn a saved edit into a second submission or lose its feedback.
+        data.name=value;
+        for(const st of data.stations){const me=st.members.find(m=>m.id===data.id);if(me)me.name=value;}
+        render();
+        if(name.isConnected&&dialog.dataset.sheet==="Edit profile"){
+          if(panelTrail.at(-1)==="Profile")panelTrail.pop();panel("Profile",true);message("Profile saved","success");
+        }
+      }catch{if(epoch===sessionEpoch&&name.isConnected){feedback("Your name wasn’t saved. Check your connection and try again.");}}
+      finally{if(name.isConnected){name.disabled=false;save.disabled=name.value.trim()===data.name;}}
     },Check,"primary");
-    append(save);
-    if (!auth)
-      say(
-        "Local demo · Mum and Dad are synthetic voices. This browser stores your access key. Signing out loses access to this demo account.",
-      );
-    append(group("About FREQ.",
-      action("Quick guide",()=>showAccountTour(),Radio,"settings-row"),
-      action("Sign out",()=>panel("Sign out"),undefined,"settings-row danger")));
-
+    save.disabled=true;
+    name.addEventListener("input",()=>{feedback("");save.disabled=name.value.trim()===data.name;});
+    name.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();save.click();}});
+    append(group("Account",field("Display name",name)),el("p","Your family sees this name on your station. Up to 32 characters.","privacy-note"),error,save);
+  }
+  if(title==="Station details"&&s){
+    append(group("Current station",el("p",s.name+" · "+s.freq+" FM","station-detail"),
+      el("p","Daily broadcast: "+s.alarm+" · "+s.zone,"station-detail")));
+    say("Only the station owner can change its schedule and invite settings.");
+    item("Station members",()=>panel("Members"),Users);
+    item("My recordings",()=>panel("My recordings"),Mic);
   }
   if (title === "Quick guide") {
     showAccountTour();return;
@@ -1214,7 +1289,7 @@ function panel(title: string, back=false) {
       catch(e){signout.disabled=false;signout.textContent="Sign out";throw e;}
     },undefined,"destructive-action");
     append(signout);
-    item("Cancel", () => panel("Profile"));
+    item("Cancel", () => {if(panelTrail.at(-1)==="Profile")panelTrail.pop();panel("Profile",true);});
   }
   if (title === "New station" || title === "Station settings") {
     const edit = title === "Station settings" ? s : undefined;

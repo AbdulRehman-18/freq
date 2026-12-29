@@ -99,3 +99,33 @@ test("hosted signed-out onboarding offers sample before requesting an email or t
  await page.reload();await expect(page.getByRole("heading",{name:"Your family is waiting."})).toBeVisible();
  expect(config).toBe(3);expect(authWrites).toBe(0);
 });
+
+// The radio may advance its scrubber several times each second, but the
+// currently visible speaker/caption/duration must not be replaced on every tick.
+test("stable playback copy does not churn while the fictional audio advances",async({page})=>{
+  await page.route("**/*",async route=>{const r=route.request(),u=new URL(r.url());
+    return u.origin===origin&&r.method()==="GET"&&(u.pathname==="/"||u.pathname.startsWith("/assets/")||u.pathname.startsWith("/fonts/"))?route.continue():route.abort();
+  });
+  await page.goto(origin+"/?demo=sample");
+  await expect(ui(page,"seek")).toBeEnabled();
+  await expect(ui(page,"speaker")).toHaveText("Mum");
+  await ui(page,"play").click();
+  await expect.poll(async()=>Number(await ui(page,"seek").inputValue())).toBeGreaterThan(.1);
+  const metrics=await page.evaluate(async()=>{
+    const ids=["speaker","words","duration","elapsed","details"] as const;
+    const counts=Object.fromEntries(ids.map(id=>[id,0])) as Record<typeof ids[number],number>;
+    const observers=ids.map(id=>{const observer=new MutationObserver(changes=>counts[id]+=changes.length);
+      observer.observe(document.querySelector(`[data-ui="${id}"]`)!,{childList:true,subtree:true,characterData:true});return observer;});
+    const seek=document.querySelector<HTMLInputElement>('[data-ui="seek"]')!;
+    const start=Number(seek.value);await new Promise(resolve=>setTimeout(resolve,2300));
+    const advanced=Number(seek.value)-start;for(const observer of observers)observer.disconnect();
+    return {counts,advanced};
+  });
+  console.log("Stable playback mutation counts",JSON.stringify(metrics));
+  expect(metrics.advanced).toBeGreaterThan(1);
+  expect(metrics.counts.speaker).toBe(0);expect(metrics.counts.words).toBe(0);
+  expect(metrics.counts.duration).toBe(0);expect(metrics.counts.details).toBe(0);
+  expect(metrics.counts.elapsed).toBeLessThanOrEqual(4);
+  await ui(page,"play").click();await ui(page,"next").click();
+  await expect(ui(page,"speaker")).toHaveText("Dad");await expect(ui(page,"words")).toContainText("bicycle");
+});

@@ -374,7 +374,8 @@ test('approved black radio layout has full physical cassette, separate transport
   for(let i=0;i<layout.length-1;i++)expect(layout[i][1]).toBeLessThanOrEqual(layout[i+1][0]+0.5);
   await expect(ui(page,'level')).toBeVisible();
   await capture(page,'C02-approved-radio-320');
-  await expect(ui(page,'nav').locator('svg')).toHaveCount(3);
+  await expect(ui(page,'nav').locator('svg')).toHaveCount(4);
+  await expect(ui(page,'nav').getByRole('button',{name:'Profile',exact:true})).toBeVisible();
   await expect(ui(page,'nav')).not.toHaveCSS('backdrop-filter','none');
   await expect(ui(page,'nav')).toHaveCSS('border-radius','999px');
   await expect(ui(page,'quick-record')).toBeVisible();

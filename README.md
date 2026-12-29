@@ -8,17 +8,17 @@ It's hard to find a time when everyone is free to call. FREQ. brings your family
 
 **Sarvam Year-End Hackathon 2026 · Resolution06: Call Family More**
 
-[Open FREQ.](https://freq-gjhq.onrender.com/) · [60-second reviewer path](#reviewer-path) · [Sarvam integration](#sarvam-integration) · [Architecture](#architecture) · [Privacy](#privacy) · [Run](#run) · [Evidence](#evidence)
+[Try FREQ. without an account](https://freq-gjhq.onrender.com/?demo=sample) · [Project landing page](https://freq-gjhq.onrender.com/landing/) · [Open full app](https://freq-gjhq.onrender.com/) · [60-second reviewer path](#reviewer-path) · [Sarvam integration](#sarvam-integration) · [Architecture](#architecture) · [Privacy](#privacy) · [Run](#run) · [Evidence](#evidence)
 
-> **Deployment checkpoint (28 December 2026):** hosted v8 (`cca041a`) was deployed after a verified database/media backup and restore rehearsal. HTTPS, schema 8, current JS, worker health and signed-out denial were verified; the existing signed due-work Cron job is active. Realtime is not enabled on this deployment (authorized polling works). Render Free can take about a minute to wake. The sample entry below is included in this source revision and requires the matching static deployment.
+> **Deployment checkpoint (28 December 2026):** hosted v8 (`cca041a`) was deployed after a verified database/media backup and restore rehearsal. HTTPS, schema 8, current JS, worker health and signed-out denial were verified; the existing signed due-work Cron job is active. Realtime is not enabled on this deployment (authorized polling works). Render Free can take about a minute to wake. On 29 December, the public health endpoint again returned schema 8 with the worker online and recent; the served app references matched the checked-in `radio.712b58e9d55d.js` and `session.a53bed1f94b0.css`, the landing page was reachable, and the public fictional sample audio matched its checked-in SHA-256 digest.
 
 ## Reviewer path
 
-**Try without an email:** [Open the sample station](https://freq-gjhq.onrender.com/?demo=sample) (matching release required), or use `http://127.0.0.1:8000/?demo=sample` after [local setup](#run). This is the same interactive radio, with two existing fictional synthetic voices, not a mockup or a live AI run.
+**Try without an email:** [Open the sample station](https://freq-gjhq.onrender.com/?demo=sample), or visit `http://127.0.0.1:8000/?demo=sample` after [local setup](#run). Allow roughly a minute for a cold Render Free instance to wake. This is the same interactive radio, with two existing fictional synthetic voices, not a mockup or a live AI run. No email, microphone permission, private family data, or Sarvam credits are needed for this sample.
 
 1. Press **Play** to hear the 17-second sample cassette. Use **CC**, Next/Previous and the scrubber; tap Mum or Dad to jump to their actual contribution.
 2. Open **Archive** and load the cassette again. **Replies** illustrates the private inbox; sample mode is read-only and cannot record, invite, send, or run AI.
-3. Choose **Exit sample**, sign in by email code, create a station, and invite a second real account. Record a short voice drop, optionally consent to Sarvam processing, and **Broadcast now**. Hear the original recordings plus available narration, captions, and private timestamped replies. Additional same-day shows preserve the earlier cassette.
+3. **Optional full-app trial:** choose **Exit sample**, sign in by email code, create a station, and invite a second test account. Use fictional information, record a short voice drop with AI consent off, and select **Broadcast now**. Hear the original recordings and try a private timestamped reply. A subsequent broadcast creates another same-day edition without replacing the earlier cassette. Narration and translated captions depend on separate consent and configured, available providers; the no-account sample does not make these requests.
 
 The sample has no authentication, microphone access, backend data or provider calls; preferences exist only in memory. Its English captions match the original fictional fixtures. Real multi-account testing and live Sarvam evidence are documented [below](#evidence).
 
@@ -200,17 +200,17 @@ See the [exact deployment and Cron setup guide](docs/RENDER.md). Cron wakes the 
 | Checkpoint | Verified result |
 | --- | --- |
 | **Live Sarvam** | 5/5 initial synthetic calls + 40/40 ten-language target calls, actual provider responses and decodable episodes. Live input ASR in Hindi, Kannada, Bengali, Tamil and Telugu; five other native-input paths are offline-tested only. |
-| **Backend** | Fresh **76/76 passed** (including 10 disposable PostgreSQL migration/RLS/Realtime checks). Same-day edition concurrency, immutable historical cassettes, recipient-only voice access and membership revocation covered. |
-| **Client** | Fresh **44/44 ordinary Chromium scenarios** and 8/8 unit/control checks passed; TypeScript passed. Eight guarded provider-fixture cases were skipped in this ordinary run and passed at the preceding v8 checkpoint. Native source checks are separate. |
-| **Reviewer sample** | Actual WebGL radio playback, captions, segment seek, member contributions, archive and sample entry verified at 320/390/1440 pixels. Network guard and storage sentinel tests confirmed no real Auth, private API, provider requests, microphone calls or changes to normal session data; mixed invitation navigation correctly returns to ordinary sign-in and survives reload. |
+| **Backend** | 29 Dec: **68 non-PostgreSQL tests passed** and **10/10 disposable PostgreSQL tests passed** in a separate rerun with `LC_ALL=C` after the Mac PostgreSQL startup reported a missing locale. Same-day edition concurrency, immutable historical cassettes, recipient-only voice access, membership revocation, migrations, RLS and scheduler logic covered. |
+| **Client** | 29 Dec: TypeScript and all **8/8 unit/control checks** passed. The earlier v8 checkpoint passed **44/44 ordinary Chromium scenarios**; eight guarded provider-fixture cases passed at the preceding checkpoint. Native source checks are separate. |
+| **Reviewer sample** | 29 Dec: **2/2 fresh isolated Chromium tests passed**. WebGL radio playback, captions, segment seek, member contributions, archive and sample entry verified at 320/390/1440 pixels. Network guard and storage sentinel tests confirmed no real Auth, private API, provider requests, microphone calls or changes to normal session data; mixed invitation navigation correctly returns to ordinary sign-in and survives reload. The public sample MP3 digest matched the audited fictional fixture. |
 | **Synthetic end-to-end** | Distinct local users: two separate same-day cassettes, unchanged first manifest, member-specific timestamp navigation and terminal-Next prevention. Three accounts: recipient pills → simulated microphone → private delivery and playback, nonrecipient denied. Existing mocked-provider host/voice/record/reply and archive flows also passed. |
-| **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. v8 deployment and restored due-work Cron activation verified on 28 Dec 2026; no new live provider calls, authenticated v8 production journey, or scheduled delivery smoke. Realtime is not enabled; foreground polling is the fallback. |
+| **Hosted** | Dedicated Supabase Auth/private storage and outsider denial verified with disposable synthetic accounts; HTTPS preview and one code-email delivery confirmed. v8 deployment and restored due-work Cron activation verified on 28 Dec; on 29 Dec public health was OK (schema 8, recent worker), the served asset fingerprints matched the release and the landing page was reachable. No new live provider calls or authenticated v8 production journey/scheduled-delivery smoke was run. Realtime is not enabled; foreground polling is the fallback. |
 
 <details>
 <summary><b>Test commands and reproducibility</b></summary>
 
 ```sh
-.venv/bin/python -m pytest -q
+LC_ALL=C .venv/bin/python -m pytest -q
 bun run typecheck
 bun run test:unit
 .venv/bin/python scripts/check-render-release.py
@@ -221,6 +221,20 @@ Browser tests require a fresh disposable local fixture on port 4187, with real h
 ```sh
 TEST_ORIGIN=http://127.0.0.1:4187 bun run test --workers=1
 ```
+
+To reproduce just the two no-account reviewer-sample checks without using the normal `.data` directory, create a fresh disposable fixture (leave port 4187 unused by other apps):
+
+```sh
+# Terminal 1: ephemeral SQLite, no inherited hosted or provider credentials
+QA_DIR=$(mktemp -d)
+env -i HOME="$HOME" PATH="$PATH" LC_ALL=C DATA_DIR="$QA_DIR" DIST_DIR="$PWD/dist" \
+  .venv/bin/python -m uvicorn backend.api:app --host 127.0.0.1 --port 4187 --no-access-log
+
+# Terminal 2: same checkout
+TEST_ORIGIN=http://127.0.0.1:4187 bun run test --workers=1 tests/browser/reviewer-sample.spec.ts
+```
+
+Stop the temporary server with Ctrl+C when done. A full ordinary browser suite also needs the isolated episode worker; do not point tests at a real station.
 
 The harness rejects port 8000 and hosted origins. Dedicated AI fixtures use [a guarded mocked worker](tests/fixtures/fake-sarvam-worker.py) and [mocked memory/Dictate/Document AI/Content Studio/Voice Agents/Cowork API](tests/fixtures/fake-memory-api.py), never real credentials; ordinary browser runs skip the guarded provider cases. Local PostgreSQL tests use a private temporary socket cluster and skip if the server toolchain is absent.
 
@@ -237,7 +251,7 @@ The Phase 6H4 v8 TypeScript bundle was emitted through Bun and reproduced byte-f
 
 </details>
 
-**Remaining gates:** actual hosted v8, separate Cowork entitlement/live synthetic verification, and approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism, native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker), scheduled delivery and private Realtime, real-family workloads and capacity, physical iPhone/Android microphone/playback/interruptions, native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
+**Remaining gates:** a new authenticated end-to-end hosted v8 recording/broadcast/reply and scheduled-delivery smoke; separate Cowork entitlement/live synthetic verification; approved live Voice Agents/Content Studio/Document AI/Dictate/Memory Finder/Prism; native photo selection (use the hosted web client for scanning; Android's existing hybrid needs a secure system picker); private Realtime; real-family workloads and capacity; physical iPhone/Android microphone/playback/interruptions; native OTP autofill and signed native distribution. No production uptime or native-level performance guarantee.
 
 ---
 
